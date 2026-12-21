@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chương 1 · Mở rộng hệ thống từ 0 đến hàng triệu người dùng · sơ đồ</title>
+<style>
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: #f4f6f8; color: #1f2933; }
+  header { padding: 20px 28px 4px; }
+  header h1 { margin: 0 0 4px; font-size: 1.4rem; }
+  header p { margin: 0; color: #6b7280; font-size: .9rem; }
+  nav { padding: 8px 28px; display: flex; flex-wrap: wrap; gap: 6px; }
+  nav a { font-size: .8rem; background: #fff; border: 1px solid #d1d5db; border-radius: 999px; padding: 3px 10px; color: #1f2933; text-decoration: none; }
+  main { padding: 8px 28px 40px; display: grid; gap: 20px; }
+  .card { background: #fff; border-radius: 10px; box-shadow: 0 1px 3px rgba(0,0,0,.08); overflow: hidden; }
+  .card h2 { font-size: 1rem; margin: 0; padding: 12px 16px; border-bottom: 1px solid #eef0f3; display: flex; justify-content: space-between; align-items: center; }
+  .tools button { border: 1px solid #d1d5db; background: #fff; border-radius: 6px; width: 30px; height: 28px; cursor: pointer; font-size: .95rem; margin-left: 4px; }
+  .tools button:hover { background: #eef2f7; }
+  .stage { height: 520px; cursor: grab; }
+  .stage:active { cursor: grabbing; }
+  .stage svg { width: 100%; height: 100%; max-width: none !important; }
+  .card:fullscreen { display: flex; flex-direction: column; border-radius: 0; }
+  .card:fullscreen .stage { flex: 1; height: auto; }
+  .src { display: none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Chương 1 · Mở rộng hệ thống từ 0 đến hàng triệu người dùng</h1>
+  <p>Cuộn chuột để phóng to/thu nhỏ, kéo để di chuyển, ⛶ để xem toàn màn hình, ⟲ để về ban đầu. Sinh tự động từ README.md.</p>
+</header>
+<nav><a href="#d1">2. Kiến trúc cuối cùng</a><a href="#d2">Bước 1 · Một máy chủ làm tất cả</a><a href="#d3">Bước 2 · Tách database ra máy riêng</a><a href="#d4">Bước 3 · Load balancer + nhiều web server</a><a href="#d5">Bước 4 · Nhân bản database (primary/replica)</a><a href="#d6">Bước 5 · Thêm cache</a><a href="#d7">Bước 6 · CDN cho nội dung tĩnh</a><a href="#d8">Bước 7 · Web tier không trạng thái</a><a href="#d9">Bước 8 · Hàng đợi và worker</a><a href="#d10">Bước tiếp theo (chưa có trong code)</a><a href="#d11">4. Kiểm tra (UI và API cùng chung host qua Ingress)</a></nav>
+<main>
+<section class="card" id="d1">
+  <h2><span>2. Kiến trúc cuối cùng</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart LR
+    user([Trình duyệt])
+
+    subgraph edge[Lớp biên]
+        cdn[&quot;CDN&lt;br/&gt;nginx tĩnh :3000&lt;br/&gt;React build&quot;]
+        lb[&quot;Load balancer&lt;br/&gt;nginx :8080&quot;]
+    end
+
+    subgraph web[Web tier không trạng thái]
+        api1[API #1]
+        api2[API #2]
+        api3[API #3]
+    end
+
+    subgraph data[Lớp dữ liệu]
+        cache[(&quot;Redis cache&lt;br/&gt;cache + session&quot;)]
+        primary[(&quot;PostgreSQL&lt;br/&gt;primary&quot;)]
+        replica[(&quot;PostgreSQL&lt;br/&gt;replica&quot;)]
+        queue[(&quot;Redis Streams&lt;br/&gt;hàng đợi&quot;)]
+    end
+
+    workers[&quot;Worker x2&lt;br/&gt;Python&quot;]
+
+    user -- &quot;HTML, JS, CSS&quot; --&gt; cdn
+    user -- &quot;/api/*&quot; --&gt; lb
+    lb --&gt; api1 &amp; api2 &amp; api3
+    api1 &amp; api2 &amp; api3 -- &quot;đọc/ghi cache, session&quot; --&gt; cache
+    api1 &amp; api2 &amp; api3 -- &quot;ghi&quot; --&gt; primary
+    api1 &amp; api2 &amp; api3 -- &quot;đọc&quot; --&gt; replica
+    api1 &amp; api2 &amp; api3 -- &quot;đẩy job&quot; --&gt; queue
+    primary -- &quot;WAL streaming&quot; --&gt; replica
+    queue --&gt; workers
+    workers -- &quot;cập nhật&quot; --&gt; primary
+    workers -- &quot;xoá cache cũ&quot; --&gt; cache</pre>
+</section>
+<section class="card" id="d2">
+  <h2><span>Bước 1 · Một máy chủ làm tất cả</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart LR
+    u([Người dùng]) -- &quot;DNS → IP&quot; --&gt; s[&quot;1 máy chủ&lt;br/&gt;web + API + DB&quot;]</pre>
+</section>
+<section class="card" id="d3">
+  <h2><span>Bước 2 · Tách database ra máy riêng</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart LR
+    u([Người dùng]) --&gt; s[Web/API server]
+    s --&gt; db[(Database)]</pre>
+</section>
+<section class="card" id="d4">
+  <h2><span>Bước 3 · Load balancer + nhiều web server</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart LR
+    u([Người dùng]) --&gt; lb[Load balancer]
+    lb --&gt; a1[API 1]
+    lb --&gt; a2[API 2]
+    a1 &amp; a2 --&gt; db[(Database)]</pre>
+</section>
+<section class="card" id="d5">
+  <h2><span>Bước 4 · Nhân bản database (primary/replica)</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart LR
+    a[API servers] -- ghi --&gt; p[(Primary)]
+    a -- đọc --&gt; r[(Replica)]
+    p -- &quot;WAL streaming&quot; --&gt; r</pre>
+</section>
+<section class="card" id="d6">
+  <h2><span>Bước 5 · Thêm cache</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">sequenceDiagram
+    autonumber
+    participant A as API
+    participant C as Redis cache
+    participant R as DB replica
+    A-&gt;&gt;C: GET cache:post:42
+    alt Có trong cache (HIT)
+        C--&gt;&gt;A: JSON
+    else Không có (MISS)
+        C--&gt;&gt;A: (nil)
+        A-&gt;&gt;R: SELECT ... WHERE id = 42
+        R--&gt;&gt;A: bản ghi
+        A-&gt;&gt;C: SET cache:post:42 (TTL 60s)
+    end</pre>
+</section>
+<section class="card" id="d7">
+  <h2><span>Bước 6 · CDN cho nội dung tĩnh</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart LR
+    u([Trình duyệt]) -- &quot;index.html, /assets/*.js&quot; --&gt; cdn[CDN / nginx tĩnh]
+    u -- &quot;/api/*&quot; --&gt; lb[Load balancer]</pre>
+</section>
+<section class="card" id="d8">
+  <h2><span>Bước 7 · Web tier không trạng thái</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart LR
+    u([Người dùng]) --&gt; lb[Load balancer]
+    lb --&gt; a1[API 1] &amp; a2[API 2] &amp; a3[API 3]
+    a1 &amp; a2 &amp; a3 --&gt; s[(&quot;Session store&lt;br/&gt;Redis&quot;)]</pre>
+</section>
+<section class="card" id="d9">
+  <h2><span>Bước 8 · Hàng đợi và worker</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">sequenceDiagram
+    autonumber
+    participant U as Trình duyệt
+    participant A as API
+    participant P as DB primary
+    participant Q as Redis Streams
+    participant W as Worker
+    U-&gt;&gt;A: POST /api/posts
+    A-&gt;&gt;P: INSERT (status = pending)
+    A-&gt;&gt;Q: XADD post_id
+    A--&gt;&gt;U: 201 Created (ngay lập tức)
+    W-&gt;&gt;Q: XREADGROUP (chờ tối đa 5s)
+    Q--&gt;&gt;W: post_id
+    W-&gt;&gt;W: xử lý nặng (1,5s)
+    W-&gt;&gt;P: UPDATE status = processed
+    W-&gt;&gt;Q: XACK
+    Note over W,Q: Worker chết trước XACK → message vẫn &quot;pending&quot;,&lt;br/&gt;worker khác nhận lại sau 30s (XAUTOCLAIM)</pre>
+</section>
+<section class="card" id="d10">
+  <h2><span>Bước tiếp theo (chưa có trong code)</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart TB
+    gd[&quot;GeoDNS&quot;] --&gt; dc1 &amp; dc2
+    subgraph dc1[Data center A]
+        lb1[LB] --&gt; w1[Web tier] --&gt; d1[(DB)]
+    end
+    subgraph dc2[Data center B]
+        lb2[LB] --&gt; w2[Web tier] --&gt; d2[(DB)]
+    end
+    d1 &lt;-. &quot;đồng bộ dữ liệu&quot; .-&gt; d2</pre>
+</section>
+<section class="card" id="d11">
+  <h2><span>4. Kiểm tra (UI và API cùng chung host qua Ingress)</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart LR
+    u([Trình duyệt]) --&gt; ing[&quot;Ingress&lt;br/&gt;ingress-nginx&quot;]
+    ing -- &quot;/api&quot; --&gt; svcApi[&quot;Service api&quot;]
+    ing -- &quot;/&quot; --&gt; svcWeb[&quot;Service web&quot;]
+    svcApi --&gt; api[&quot;Deployment api&lt;br/&gt;3–10 pod, HPA theo CPU&quot;]
+    svcWeb --&gt; web[&quot;Deployment web&lt;br/&gt;2 pod&quot;]
+    api --&gt; rc[&quot;Deployment redis-cache&quot;]
+    api --&gt; rq[&quot;StatefulSet redis-queue&lt;br/&gt;+ PVC&quot;]
+    api --&gt; pp[&quot;StatefulSet db-primary&lt;br/&gt;+ PVC&quot;]
+    api --&gt; pr[&quot;StatefulSet db-replica&lt;br/&gt;+ PVC&quot;]
+    rq --&gt; wk[&quot;Deployment worker&lt;br/&gt;2 pod&quot;]
+    wk --&gt; pp
+    pp -. replication .-&gt; pr</pre>
+</section>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/svg-pan-zoom@3.6.2/dist/svg-pan-zoom.min.js"></script>
+<script type="module">
+  import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+  mermaid.initialize({ startOnLoad: false, theme: "default", securityLevel: "strict" });
+  const cards = document.querySelectorAll(".card");
+  for (const [i, card] of cards.entries()) {
+    const stage = card.querySelector(".stage");
+    const code = card.querySelector(".src").textContent;
+    try {
+      const { svg } = await mermaid.render("d" + i, code);
+      stage.innerHTML = svg;
+      const el = stage.querySelector("svg");
+      el.removeAttribute("style");
+      const pz = svgPanZoom(el, { zoomEnabled: true, controlIconsEnabled: false, fit: true, center: true, minZoom: 0.2, maxZoom: 20, zoomScaleSensitivity: 0.3 });
+      const reset = () => { pz.resize(); pz.fit(); pz.center(); };
+      card.querySelector("[data-a=in]").onclick = () => pz.zoomIn();
+      card.querySelector("[data-a=out]").onclick = () => pz.zoomOut();
+      card.querySelector("[data-a=reset]").onclick = reset;
+      card.querySelector("[data-a=full]").onclick = async () => {
+        if (document.fullscreenElement) await document.exitFullscreen();
+        else await card.requestFullscreen();
+      };
+      card.addEventListener("fullscreenchange", () => setTimeout(reset, 50));
+      window.addEventListener("resize", () => pz.resize());
+    } catch (e) {
+      stage.textContent = "Không vẽ được sơ đồ: " + e.message;
+    }
+  }
+</script>
+</body>
+</html>

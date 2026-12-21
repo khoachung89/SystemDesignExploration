@@ -1,0 +1,24 @@
+# Kubernetes version of the chapter 1 stack:  kubectl apply -k .
+# (kept at the chapter root so the ConfigMaps can reuse the scripts in db/)
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: sd-ch01
+
+resources:
+  - k8s/namespace.yaml
+  - k8s/secret.yaml
+  - k8s/postgres.yaml
+  - k8s/redis.yaml
+  - k8s/api.yaml
+  - k8s/worker.yaml
+  - k8s/web.yaml
+  - k8s/ingress.yaml
+
+configMapGenerator:
+  - name: db-primary-init
+    files:
+      - db/primary/01-schema.sql
+      - db/primary/02-replication.sh
+  - name: db-replica-scripts
+    files:
+      - db/replica/replica-entrypoint.sh

@@ -1,0 +1,27 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: worker }
+  template:
+    metadata:
+      labels: { app: worker }
+    spec:
+      containers:
+        - name: worker
+          image: sd-ch01/worker:latest
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: INSTANCE_NAME
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
+            - name: PRIMARY_DATABASE_URL
+              valueFrom: { secretKeyRef: { name: app-secrets, key: PRIMARY_DATABASE_URL } }
+            - { name: CACHE_URL, value: "redis://redis-cache:6379" }
+            - { name: QUEUE_URL, value: "redis://redis-queue:6379" }
+            - { name: PROCESS_DELAY_SECONDS, value: "1.5" }
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { memory: 192Mi }

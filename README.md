@@ -1,0 +1,71 @@
+# System Design Exploration
+
+Mỗi chủ đề trong bộ sách *System Design Interview* của **Alex Xu** được hiện thực thành một dự án mẫu **chạy được**: có UI, load balancer, backend, database, cache, hàng đợi… tuỳ chủ đề, kèm Docker Compose, manifest Kubernetes khi hợp lý, và tài liệu tiếng Việt có sơ đồ.
+
+> **Về bản quyền:** repo này không chứa nội dung của sách. Mã nguồn, giải thích và sơ đồ đều tự viết, chỉ dựa trên tên chủ đề của từng chương. Muốn học bài bản, hãy mua sách gốc:
+> *System Design Interview – An Insider's Guide* (Vol. 1, 2) của Alex Xu (Vol. 2 viết cùng Sahn Lam), có trên Amazon và tại [ByteByteGo](https://bytebytego.com).
+
+## Cách dùng
+
+Mỗi thư mục chương độc lập:
+
+```bash
+cd vol1/ch01-scale-from-zero-to-millions
+docker compose up --build -d
+./scripts/smoke-test.sh
+```
+
+Đọc `README.md` trong từng chương (tiếng Việt). Mở `diagrams.html` trong trình duyệt để xem sơ đồ phóng to được.
+
+Sinh lại `diagrams.html` sau khi sửa sơ đồ trong README:
+
+```bash
+python3 tools/build_diagrams_html.py vol1/<thư-mục-chương>/README.md
+```
+
+## Mục lục
+
+### Volume 1
+
+| # | Chủ đề | Stack chính | Trạng thái |
+|---|---|---|---|
+| 1 | [Từ 0 đến hàng triệu người dùng](vol1/ch01-scale-from-zero-to-millions/) | React · nginx (LB + CDN) · Node.js/Fastify · Python worker · PostgreSQL primary/replica · Redis (cache, session, Streams) · Prometheus · K8s | ✅ Xong |
+| 2 | Ước lượng nhanh (back-of-the-envelope) | | ⏳ |
+| 3 | Khung trả lời phỏng vấn system design | | ⏳ |
+| 4 | Rate limiter | | ⏳ |
+| 5 | Consistent hashing | | ⏳ |
+| 6 | Key-value store | | ⏳ |
+| 7 | Sinh ID duy nhất phân tán | | ⏳ |
+| 8 | Rút gọn URL | | ⏳ |
+| 9 | Web crawler | | ⏳ |
+| 10 | Hệ thống thông báo | | ⏳ |
+| 11 | News feed | | ⏳ |
+| 12 | Chat | | ⏳ |
+| 13 | Gợi ý tìm kiếm (autocomplete) | | ⏳ |
+| 14 | YouTube | | ⏳ |
+| 15 | Google Drive | | ⏳ |
+
+### Volume 2
+
+| # | Chủ đề | Trạng thái |
+|---|---|---|
+| 1 | Proximity service | ⏳ |
+| 2 | Nearby friends | ⏳ |
+| 3 | Google Maps | ⏳ |
+| 4 | Distributed message queue | ⏳ |
+| 5 | Metrics monitoring & alerting | ⏳ |
+| 6 | Ad click event aggregation | ⏳ |
+| 7 | Hotel reservation | ⏳ |
+| 8 | Distributed email service | ⏳ |
+| 9 | S3-like object storage | ⏳ |
+| 10 | Real-time gaming leaderboard | ⏳ |
+| 11 | Payment system | ⏳ |
+| 12 | Digital wallet | ⏳ |
+| 13 | Stock exchange | ⏳ |
+
+## Quy ước
+
+- `volN/chXX-ten-chu-de/`: một chương, chạy độc lập.
+- Mỗi chương có: `README.md` (tiếng Việt, sơ đồ Mermaid), `diagrams.html`, `docker-compose.yml`, `scripts/smoke-test.sh`, và `k8s/` khi có giá trị.
+- Stack được chọn theo bài toán, nên các chương dùng ngôn ngữ khác nhau (TypeScript, Python, Go, Rust, .NET…).
+- Mật khẩu trong repo chỉ để chạy demo trên máy cá nhân.

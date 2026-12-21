@@ -1,0 +1,107 @@
+# PostgreSQL primary (writes) and one streaming replica (reads).
+# Each is a StatefulSet with its own PersistentVolumeClaim.
+apiVersion: v1
+kind: Service
+metadata:
+  name: db-primary
+spec:
+  selector: { app: db-primary }
+  ports: [{ port: 5432, targetPort: 5432 }]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: db-primary
+spec:
+  serviceName: db-primary
+  replicas: 1
+  selector:
+    matchLabels: { app: db-primary }
+  template:
+    metadata:
+      labels: { app: db-primary }
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:17-alpine
+          args: ["postgres", "-c", "wal_level=replica", "-c", "max_wal_senders=10", "-c", "wal_keep_size=256MB"]
+          envFrom:
+            - secretRef: { name: app-secrets }
+          env:
+            # A sub-directory, because a fresh volume may contain lost+found.
+            - { name: PGDATA, value: /var/lib/postgresql/data/pgdata }
+          ports: [{ containerPort: 5432 }]
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "pg_isready -h 127.0.0.1 -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""]
+            periodSeconds: 5
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+          volumeMounts:
+            - { name: data, mountPath: /var/lib/postgresql/data }
+            - { name: init, mountPath: /docker-entrypoint-initdb.d }
+      volumes:
+        - name: init
+          configMap:
+            name: db-primary-init
+            defaultMode: 0755
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests: { storage: 1Gi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: db-replica
+spec:
+  selector: { app: db-replica }
+  ports: [{ port: 5432, targetPort: 5432 }]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: db-replica
+spec:
+  serviceName: db-replica
+  replicas: 1   # one standby; more would each need their own base backup
+  selector:
+    matchLabels: { app: db-replica }
+  template:
+    metadata:
+      labels: { app: db-replica }
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:17-alpine
+          command: ["/scripts/replica-entrypoint.sh"]
+          envFrom:
+            - secretRef: { name: app-secrets }
+          env:
+            - { name: PRIMARY_HOST, value: db-primary }
+            - { name: PGDATA, value: /var/lib/postgresql/data/pgdata }
+          ports: [{ containerPort: 5432 }]
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "pg_isready -h 127.0.0.1 -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""]
+            periodSeconds: 5
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+          volumeMounts:
+            - { name: data, mountPath: /var/lib/postgresql/data }
+            - { name: scripts, mountPath: /scripts }
+      volumes:
+        - name: scripts
+          configMap:
+            name: db-replica-scripts
+            defaultMode: 0755
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests: { storage: 1Gi }

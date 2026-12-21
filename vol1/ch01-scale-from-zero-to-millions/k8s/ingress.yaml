@@ -1,0 +1,20 @@
+# Entry point of the cluster (needs an ingress controller, e.g. ingress-nginx).
+#   /api/*  -> API pods (the Service spreads requests across them)
+#   /*      -> static UI
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: ch01
+spec:
+  ingressClassName: nginx
+  rules:
+    - http:
+        paths:
+          - path: /api
+            pathType: Prefix
+            backend:
+              service: { name: api, port: { number: 8080 } }
+          - path: /
+            pathType: Prefix
+            backend:
+              service: { name: web, port: { number: 80 } }

@@ -1,0 +1,74 @@
+# Stateless API tier. In Kubernetes the Service + Ingress play the role of the
+# load balancer, and the HorizontalPodAutoscaler adds or removes replicas
+# based on CPU (needs metrics-server in the cluster).
+apiVersion: v1
+kind: Service
+metadata:
+  name: api
+spec:
+  selector: { app: api }
+  ports: [{ port: 8080, targetPort: 8080 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+spec:
+  replicas: 3
+  strategy:
+    rollingUpdate: { maxUnavailable: 0, maxSurge: 1 }   # zero-downtime deploys
+  selector:
+    matchLabels: { app: api }
+  template:
+    metadata:
+      labels: { app: api }
+    spec:
+      terminationGracePeriodSeconds: 20
+      containers:
+        - name: api
+          image: sd-ch01/api:latest
+          imagePullPolicy: IfNotPresent
+          ports: [{ containerPort: 8080 }]
+          env:
+            - name: INSTANCE_NAME
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
+            - name: PRIMARY_DATABASE_URL
+              valueFrom: { secretKeyRef: { name: app-secrets, key: PRIMARY_DATABASE_URL } }
+            - name: REPLICA_DATABASE_URL
+              valueFrom: { secretKeyRef: { name: app-secrets, key: REPLICA_DATABASE_URL } }
+            - { name: CACHE_URL, value: "redis://redis-cache:6379" }
+            - { name: QUEUE_URL, value: "redis://redis-queue:6379" }
+          readinessProbe:
+            httpGet: { path: /healthz, port: 8080 }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /healthz, port: 8080 }
+            periodSeconds: 10
+            failureThreshold: 3
+          resources:
+            requests: { cpu: 100m, memory: 96Mi }
+            limits: { memory: 256Mi }
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: api
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: api }
+  minReplicas: 3
+  maxReplicas: 10
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: { type: Utilization, averageUtilization: 70 }
+---
+# Keep at least 2 API pods running during node drains and upgrades.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: api
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels: { app: api }
