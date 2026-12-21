@@ -1,0 +1,19 @@
+# kubectl apply -k .
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: sd-ch04
+resources:
+  - k8s/namespace.yaml
+  - k8s/redis.yaml
+  - k8s/upstream.yaml
+  - k8s/gateway.yaml
+  - k8s/web.yaml
+  - k8s/ingress.yaml
+configMapGenerator:
+  - name: gateway-rules
+    files:
+      - gateway/rules.toml
+    options:
+      # Keep a fixed name so an edit updates the mounted file in place
+      # (hot reload) instead of rolling out new pods.
+      disableNameSuffixHash: true

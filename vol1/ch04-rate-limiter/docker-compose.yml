@@ -1,0 +1,47 @@
+# Chương 4 · Rate limiter
+# docker compose up --build -d   →   http://localhost:3000
+name: sd-ch04
+
+services:
+  web:                      # UI + reverse proxy đặt trước các gateway
+    build: ./web
+    ports: ["3000:80"]
+    depends_on: [gateway]
+
+  gateway:                  # 2 bản sao, chung bộ đếm trong Redis
+    build: ./gateway
+    deploy:
+      replicas: 2
+    ports: ["127.0.0.1:8080-8081:8080"]   # gọi thẳng bằng curl, bỏ qua nginx
+    environment:
+      REDIS_URL: redis://redis:6379
+      UPSTREAM_URL: http://upstream:8081
+      RULES_FILE: /etc/gateway/rules.toml
+      RUST_LOG: info
+    volumes:
+      # Sửa file này trên máy là gateway nạp lại luật sau ~2 giây, không cần restart.
+      - ./gateway/rules.toml:/etc/gateway/rules.toml:ro
+    depends_on:
+      redis: { condition: service_healthy }
+      upstream: { condition: service_started }
+
+  upstream:                 # dịch vụ được bảo vệ (cùng image, binary khác)
+    build: ./gateway
+    command: ["upstream"]
+    environment:
+      LISTEN: 0.0.0.0:8081
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "64mb", "--maxmemory-policy", "volatile-ttl"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      retries: 20
+
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    profiles: ["monitoring"]
+    ports: ["9090:9090"]
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro

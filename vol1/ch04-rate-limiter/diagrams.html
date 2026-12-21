@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chương 4 · Giới hạn tốc độ (rate limiter) · sơ đồ</title>
+<style>
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: #f4f6f8; color: #1f2933; }
+  header { padding: 20px 28px 4px; }
+  header h1 { margin: 0 0 4px; font-size: 1.4rem; }
+  header p { margin: 0; color: #6b7280; font-size: .9rem; }
+  nav { padding: 8px 28px; display: flex; flex-wrap: wrap; gap: 6px; }
+  nav a { font-size: .8rem; background: #fff; border: 1px solid #d1d5db; border-radius: 999px; padding: 3px 10px; color: #1f2933; text-decoration: none; }
+  main { padding: 8px 28px 40px; display: grid; gap: 20px; }
+  .card { background: #fff; border-radius: 10px; box-shadow: 0 1px 3px rgba(0,0,0,.08); overflow: hidden; }
+  .card h2 { font-size: 1rem; margin: 0; padding: 12px 16px; border-bottom: 1px solid #eef0f3; display: flex; justify-content: space-between; align-items: center; }
+  .tools button { border: 1px solid #d1d5db; background: #fff; border-radius: 6px; width: 30px; height: 28px; cursor: pointer; font-size: .95rem; margin-left: 4px; }
+  .tools button:hover { background: #eef2f7; }
+  .stage { height: 520px; cursor: grab; }
+  .stage:active { cursor: grabbing; }
+  .stage svg { width: 100%; height: 100%; max-width: none !important; }
+  .card:fullscreen { display: flex; flex-direction: column; border-radius: 0; }
+  .card:fullscreen .stage { flex: 1; height: auto; }
+  .src { display: none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Chương 4 · Giới hạn tốc độ (rate limiter)</h1>
+  <p>Cuộn chuột để phóng to/thu nhỏ, kéo để di chuyển, ⛶ để xem toàn màn hình, ⟲ để về ban đầu. Sinh tự động từ README.md.</p>
+</header>
+<nav><a href="#d1">2. Kiến trúc</a><a href="#d2">3. Đường đi của một request</a><a href="#d3">4.1 Cửa sổ cố định (fixed window)</a><a href="#d4">4.5 Xô rò rỉ (leaky bucket)</a><a href="#d5">4.6 Chọn thuật toán nào?</a><a href="#d6">5.1 Tranh chấp (race condition)</a><a href="#d7">5.3 Khi Redis sập</a></nav>
+<main>
+<section class="card" id="d1">
+  <h2><span>2. Kiến trúc</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart LR
+    B[Trình duyệt / curl] --&gt;|&quot;:3000&quot;| N[&quot;nginx&lt;br/&gt;UI tĩnh + reverse proxy&lt;br/&gt;ghi đè X-Forwarded-For&quot;]
+    N --&gt; G1[&quot;Gateway #1 (Rust)&quot;]
+    N --&gt; G2[&quot;Gateway #2 (Rust)&quot;]
+    G1 &lt;--&gt;|&quot;EVALSHA&lt;br/&gt;1 lệnh nguyên tử&quot;| R[(&quot;Redis&lt;br/&gt;bộ đếm dùng chung&quot;)]
+    G2 &lt;--&gt; R
+    G1 --&gt;|nếu được phép| U[&quot;Upstream&lt;br/&gt;dịch vụ được bảo vệ&quot;]
+    G2 --&gt; U
+    F[[&quot;rules.toml&quot;]] -.nạp lại sau ~2 giây khi đổi.-&gt; G1
+    F -.-&gt; G2
+    P[Prometheus] -.-&gt;|&quot;/metrics&quot;| G1
+    P -.-&gt; G2</pre>
+</section>
+<section class="card" id="d2">
+  <h2><span>3. Đường đi của một request</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">sequenceDiagram
+    participant C as Client
+    participant N as nginx
+    participant G as Gateway
+    participant R as Redis
+    participant U as Upstream
+    C-&gt;&gt;N: GET /api/token-bucket/demo&lt;br/&gt;x-api-key: demo-pro
+    N-&gt;&gt;G: + X-Forwarded-For: IP thật của client
+    G-&gt;&gt;G: chọn luật theo path (luật đầu tiên khớp)&lt;br/&gt;chọn khoá: key:demo-pro hoặc ip:1.2.3.4&lt;br/&gt;nhân hạn mức theo gói
+    G-&gt;&gt;R: EVALSHA token_bucket.lua (khoá, now, sức chứa, tốc độ)
+    R--&gt;&gt;G: {allowed, remaining, reset, retry_after, delay}
+    alt được phép
+        G-&gt;&gt;U: chuyển tiếp request
+        U--&gt;&gt;G: 200
+        G--&gt;&gt;C: 200 + RateLimit-Limit / Remaining / Reset
+    else hết hạn mức
+        G--&gt;&gt;C: 429 + Retry-After + JSON giải thích
+    else Redis không trả lời
+        G-&gt;&gt;U: on_redis_error = &quot;allow&quot;: cho qua
+        G--&gt;&gt;C: 200 + x-ratelimit-degraded
+    end</pre>
+</section>
+<section class="card" id="d3">
+  <h2><span>4.1 Cửa sổ cố định (fixed window)</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart LR
+    subgraph W1[&quot;Ô 10:00:00 – 10:00:05 (hạn mức 5)&quot;]
+        A[&quot;5 request lúc 10:00:04.8&quot;]
+    end
+    subgraph W2[&quot;Ô 10:00:05 – 10:00:10 (hạn mức 5)&quot;]
+        B[&quot;5 request lúc 10:00:05.1&quot;]
+    end
+    A --&gt; X{{&quot;10 request trong 0,3 giây&lt;br/&gt;vẫn đều được cho qua&quot;}}
+    B --&gt; X</pre>
+</section>
+<section class="card" id="d4">
+  <h2><span>4.5 Xô rò rỉ (leaky bucket)</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart TB
+    subgraph TB[&quot;Xô token: dồn được, rồi theo nhịp nạp&quot;]
+        direction LR
+        T1[&quot;12 request ập tới&quot;] --&gt; T2[&quot;5 qua ngay&lt;br/&gt;(dùng hết token)&quot;] --&gt; T3[&quot;7 bị 429&lt;br/&gt;(thử lại sau ~1 giây)&quot;]
+    end
+    subgraph LB[&quot;Xô rò rỉ: không bao giờ dồn&quot;]
+        direction LR
+        L1[&quot;12 request ập tới&quot;] --&gt; L2[&quot;5 vào hàng,&lt;br/&gt;ra lần lượt mỗi 1 giây&quot;] --&gt; L3[&quot;7 bị 429&lt;br/&gt;(hàng đầy)&quot;]
+    end</pre>
+</section>
+<section class="card" id="d5">
+  <h2><span>4.6 Chọn thuật toán nào?</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart TD
+    Q1{&quot;Phía sau có chịu được&lt;br/&gt;dồn ngắn không?&quot;} --&gt;|Không| LB[Xô rò rỉ]
+    Q1 --&gt;|Có| Q2{&quot;Hạn mức nhỏ và&lt;br/&gt;cần đếm chính xác?&quot;}
+    Q2 --&gt;|Có| SL[Nhật ký trượt]
+    Q2 --&gt;|Không| Q3{&quot;Muốn cho phép dồn&lt;br/&gt;có kiểm soát?&quot;}
+    Q3 --&gt;|Có| TK[Xô token]
+    Q3 --&gt;|&quot;Không, chỉ cần rẻ&quot;| Q4{&quot;Chấp nhận dồn&lt;br/&gt;gấp đôi ở mép?&quot;}
+    Q4 --&gt;|Có| FW[Cửa sổ cố định]
+    Q4 --&gt;|Không| SC[Bộ đếm trượt]</pre>
+</section>
+<section class="card" id="d6">
+  <h2><span>5.1 Tranh chấp (race condition)</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">sequenceDiagram
+    participant G1 as Gateway #1
+    participant R as Redis
+    participant G2 as Gateway #2
+    Note over G1,G2: Sai: ba lệnh rời nhau
+    G1-&gt;&gt;R: GET count → 4
+    G2-&gt;&gt;R: GET count → 4
+    G1-&gt;&gt;R: SET count 5 (cho qua)
+    G2-&gt;&gt;R: SET count 5 (cho qua) ← lọt
+    Note over G1,G2: Đúng: một Lua script
+    G1-&gt;&gt;R: EVALSHA (đọc + so sánh + ghi)
+    G2-&gt;&gt;R: EVALSHA (chờ script trước xong)</pre>
+</section>
+<section class="card" id="d7">
+  <h2><span>5.3 Khi Redis sập</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart LR
+    G[Gateway] --&gt;|EVALSHA| R{Redis trả lời&lt;br/&gt;trong 300 ms?}
+    R --&gt;|Có| D[Quyết định bình thường]
+    R --&gt;|Không| C{on_redis_error}
+    C --&gt;|allow| O[&quot;Cho qua&lt;br/&gt;+ x-ratelimit-degraded&lt;br/&gt;+ metric fail_open&quot;]
+    C --&gt;|deny| X[&quot;503&lt;br/&gt;limiter thành điểm chết&quot;]</pre>
+</section>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/svg-pan-zoom@3.6.2/dist/svg-pan-zoom.min.js"></script>
+<script type="module">
+  import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+  mermaid.initialize({ startOnLoad: false, theme: "default", securityLevel: "strict" });
+  const cards = document.querySelectorAll(".card");
+  for (const [i, card] of cards.entries()) {
+    const stage = card.querySelector(".stage");
+    const code = card.querySelector(".src").textContent;
+    try {
+      const { svg } = await mermaid.render("d" + i, code);
+      stage.innerHTML = svg;
+      const el = stage.querySelector("svg");
+      el.removeAttribute("style");
+      const pz = svgPanZoom(el, { zoomEnabled: true, controlIconsEnabled: false, fit: true, center: true, minZoom: 0.2, maxZoom: 20, zoomScaleSensitivity: 0.3 });
+      const reset = () => { pz.resize(); pz.fit(); pz.center(); };
+      card.querySelector("[data-a=in]").onclick = () => pz.zoomIn();
+      card.querySelector("[data-a=out]").onclick = () => pz.zoomOut();
+      card.querySelector("[data-a=reset]").onclick = reset;
+      card.querySelector("[data-a=full]").onclick = async () => {
+        if (document.fullscreenElement) await document.exitFullscreen();
+        else await card.requestFullscreen();
+      };
+      card.addEventListener("fullscreenchange", () => setTimeout(reset, 50));
+      window.addEventListener("resize", () => pz.resize());
+    } catch (e) {
+      stage.textContent = "Không vẽ được sơ đồ: " + e.message;
+    }
+  }
+</script>
+</body>
+</html>

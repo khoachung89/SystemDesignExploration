@@ -1,0 +1,76 @@
+# Rate-limit rules. The gateway re-reads this file within ~2 s when it changes.
+# A rule is picked by the first path_prefix that matches.
+
+# Redis down? "allow" = let traffic through (fail open), "deny" = answer 503 (fail closed).
+on_redis_error = "allow"
+
+# X-Forwarded-For is trusted only from these networks (our nginx / ingress).
+trusted_proxies = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.1"]
+
+# Requests without a known API key are counted per client IP on this plan.
+anonymous_plan = "anonymous"
+
+[plans.anonymous]
+multiplier = 1
+[plans.free]
+multiplier = 2
+[plans.pro]
+multiplier = 5
+
+# Demo keys only. Real keys belong in a secret store, not in a rules file.
+[api_keys]
+demo-free = "free"
+demo-pro = "pro"
+
+# ---- Five demo routes, same average budget (1 request/second), different behaviour ----
+
+[[rules]]
+name = "fixed"
+path_prefix = "/api/fixed/"
+algorithm = "fixed_window"
+limit = 5
+window_ms = 5000
+
+[[rules]]
+name = "sliding-log"
+path_prefix = "/api/sliding-log/"
+algorithm = "sliding_log"
+limit = 5
+window_ms = 5000
+
+[[rules]]
+name = "sliding-counter"
+path_prefix = "/api/sliding-counter/"
+algorithm = "sliding_counter"
+limit = 5
+window_ms = 5000
+
+[[rules]]
+name = "token-bucket"
+path_prefix = "/api/token-bucket/"
+algorithm = "token_bucket"
+limit = 5          # bucket size: the biggest burst allowed
+rate_per_sec = 1   # tokens added per second
+
+[[rules]]
+name = "leaky-bucket"
+path_prefix = "/api/leaky-bucket/"
+algorithm = "leaky_bucket"
+limit = 5          # queue size
+rate_per_sec = 1   # requests leaving per second
+
+# ---- Realistic rules ----
+
+[[rules]]
+name = "login"
+path_prefix = "/api/login"
+algorithm = "sliding_log"   # exact count matters for brute-force protection
+limit = 5
+window_ms = 60000
+
+[[rules]]
+name = "default"
+path_prefix = "/api/"
+algorithm = "token_bucket"
+limit = 20
+rate_per_sec = 5
