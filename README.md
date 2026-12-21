@@ -30,7 +30,7 @@ python3 tools/build_diagrams_html.py vol1/<thư-mục-chương>/README.md
 | # | Chủ đề | Stack chính | Trạng thái |
 |---|---|---|---|
 | 1 | [Từ 0 đến hàng triệu người dùng](vol1/ch01-scale-from-zero-to-millions/) | React · nginx (LB + CDN) · Node.js/Fastify · Python worker · PostgreSQL primary/replica · Redis (cache, session, Streams) · Prometheus · K8s | ✅ Xong |
-| 2 | Ước lượng nhanh (back-of-the-envelope) | | ⏳ |
+| 2 | [Ước lượng nhanh (back-of-the-envelope)](vol1/ch02-back-of-the-envelope-estimation/) | Next.js 16 (BFF proxy) · Python/FastAPI · PostgreSQL · Redis · đo độ trễ thực tế | ✅ Xong |
 | 3 | Khung trả lời phỏng vấn system design | | ⏳ |
 | 4 | Rate limiter | | ⏳ |
 | 5 | Consistent hashing | | ⏳ |

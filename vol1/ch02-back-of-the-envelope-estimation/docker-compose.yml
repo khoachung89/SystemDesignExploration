@@ -1,0 +1,46 @@
+# Chương 2 · Ước lượng nhanh
+# docker compose up --build -d   →   http://localhost:3000
+name: sd-ch02
+
+services:
+  web:
+    build: ./web
+    ports: ["3000:3000"]
+    environment:
+      API_URL: http://api:8000          # đọc lúc chạy, không phải lúc build
+    depends_on:
+      api: { condition: service_healthy }
+
+  api:
+    build: ./api
+    ports: ["127.0.0.1:8000:8000"]      # chỉ để gọi thử bằng curl; trình duyệt đi qua web
+    environment:
+      DATABASE_URL: postgresql://estimator:estimator@db:5432/estimator
+      REDIS_URL: redis://redis:6379
+    depends_on:
+      db: { condition: service_healthy }
+      redis: { condition: service_healthy }
+
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: estimator
+      POSTGRES_PASSWORD: estimator
+      POSTGRES_DB: estimator
+    volumes:
+      - ./db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U estimator -d estimator"]
+      interval: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      retries: 20
+
+volumes:
+  pgdata:

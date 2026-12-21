@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chương 2 · Ước lượng nhanh (back-of-the-envelope estimation) · sơ đồ</title>
+<style>
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: #f4f6f8; color: #1f2933; }
+  header { padding: 20px 28px 4px; }
+  header h1 { margin: 0 0 4px; font-size: 1.4rem; }
+  header p { margin: 0; color: #6b7280; font-size: .9rem; }
+  nav { padding: 8px 28px; display: flex; flex-wrap: wrap; gap: 6px; }
+  nav a { font-size: .8rem; background: #fff; border: 1px solid #d1d5db; border-radius: 999px; padding: 3px 10px; color: #1f2933; text-decoration: none; }
+  main { padding: 8px 28px 40px; display: grid; gap: 20px; }
+  .card { background: #fff; border-radius: 10px; box-shadow: 0 1px 3px rgba(0,0,0,.08); overflow: hidden; }
+  .card h2 { font-size: 1rem; margin: 0; padding: 12px 16px; border-bottom: 1px solid #eef0f3; display: flex; justify-content: space-between; align-items: center; }
+  .tools button { border: 1px solid #d1d5db; background: #fff; border-radius: 6px; width: 30px; height: 28px; cursor: pointer; font-size: .95rem; margin-left: 4px; }
+  .tools button:hover { background: #eef2f7; }
+  .stage { height: 520px; cursor: grab; }
+  .stage:active { cursor: grabbing; }
+  .stage svg { width: 100%; height: 100%; max-width: none !important; }
+  .card:fullscreen { display: flex; flex-direction: column; border-radius: 0; }
+  .card:fullscreen .stage { flex: 1; height: auto; }
+  .src { display: none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Chương 2 · Ước lượng nhanh (back-of-the-envelope estimation)</h1>
+  <p>Cuộn chuột để phóng to/thu nhỏ, kéo để di chuyển, ⛶ để xem toàn màn hình, ⟲ để về ban đầu. Sinh tự động từ README.md.</p>
+</header>
+<nav><a href="#d1">2. Kiến trúc</a><a href="#d2">3.1 Từ người dùng tới mọi con số</a><a href="#d3">3.2 Tính nhẩm sai bao nhiêu?</a><a href="#d4">4. Độ trễ: đo thay vì học thuộc</a><a href="#d5">5. Độ sẵn sàng</a></nav>
+<main>
+<section class="card" id="d1">
+  <h2><span>2. Kiến trúc</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart LR
+    U[Trình duyệt] --&gt;|HTTP :3000| W[&quot;Next.js 16&lt;br/&gt;(trang + proxy /api/*)&quot;]
+    W --&gt;|&quot;API_URL&lt;br/&gt;đọc lúc chạy&quot;| A[&quot;FastAPI (Python 3.13)&lt;br/&gt;estimator · availability · bench&quot;]
+    A --&gt;|lưu kịch bản| P[(PostgreSQL 17&lt;br/&gt;bảng scenarios)]
+    A --&gt;|&quot;đo độ trễ&lt;br/&gt;SELECT, INSERT, scan&quot;| P
+    A --&gt;|đo PING, GET| R[(Redis 7)]
+    CLI[&quot;python -m app.cli&quot;] -.dùng chung code.-&gt; A</pre>
+</section>
+<section class="card" id="d2">
+  <h2><span>3.1 Từ người dùng tới mọi con số</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart TD
+    DAU[DAU] --&gt; WD[Ghi/ngày = DAU × ghi/người]
+    DAU --&gt; RD[Đọc/ngày = DAU × đọc/người]
+    WD --&gt; WQ[QPS ghi = ghi/ngày ÷ 86.400]
+    RD --&gt; RQ[QPS đọc = đọc/ngày ÷ 86.400]
+    WQ --&gt; PW[QPS ghi cao điểm = × hệ số cao điểm]
+    RQ --&gt; PR[QPS đọc cao điểm = × hệ số cao điểm]
+    WD --&gt; SD[Dữ liệu/ngày = ghi/ngày × byte/lượt ghi]
+    SD --&gt; SY[Dữ liệu/năm = × 365]
+    SY --&gt; ST[Tổng lưu trữ = × số năm × số bản sao]
+    SD --&gt; IN[Băng thông vào = dữ liệu/ngày ÷ 86.400]
+    RQ --&gt; EG[Băng thông ra = QPS đọc × byte/phản hồi]
+    RD --&gt; CA[Cache = đọc/ngày × byte/phản hồi × phần nóng]
+    PW --&gt; SV
+    PR --&gt; SV[&quot;Số server = QPS cao điểm ÷ (QPS/máy × mức tải mục tiêu)&quot;]</pre>
+</section>
+<section class="card" id="d3">
+  <h2><span>3.2 Tính nhẩm sai bao nhiêu?</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart LR
+    A[&quot;Đầu vào thật&lt;br/&gt;4,7 triệu DAU · 86.400 s&quot;] --&gt;|làm tròn 1 chữ số| B[&quot;Đầu vào nhẩm&lt;br/&gt;5 triệu · 100.000 s&quot;]
+    A --&gt; C[Kết quả chính xác]
+    B --&gt; D[Kết quả nhẩm]
+    C --&gt; E{&quot;Sai lệch %&quot;}
+    D --&gt; E
+    E --&gt;|&quot;&lt; 15%&quot;| G[Xanh: dùng được]
+    E --&gt;|&quot;15–40%&quot;| Y[Vàng: vẫn đúng bậc]
+    E --&gt;|&quot;&gt; 40%&quot;| R[Đỏ: xem lại giả định]</pre>
+</section>
+<section class="card" id="d4">
+  <h2><span>4. Độ trễ: đo thay vì học thuộc</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">sequenceDiagram
+    participant B as Trình duyệt
+    participant N as Next.js
+    participant A as FastAPI
+    participant R as Redis
+    participant P as PostgreSQL
+    B-&gt;&gt;N: POST /api/benchmark?scale=0.3
+    N-&gt;&gt;A: chuyển tiếp
+    Note over A: khoá: mỗi lúc chỉ 1 lượt đo
+    A-&gt;&gt;A: dict, SHA-256, zlib, đọc/ghi file + fsync
+    A-&gt;&gt;R: PING, GET 1 KB (lặp N lần)
+    A-&gt;&gt;P: SELECT 1 · tra khoá chính · INSERT+COMMIT · quét 100k dòng
+    A--&gt;&gt;N: p50 / p99 / trung bình (ns)
+    N--&gt;&gt;B: vẽ thanh trên thang log</pre>
+</section>
+<section class="card" id="d5">
+  <h2><span>5. Độ sẵn sàng</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart LR
+    subgraph NT[&quot;Nối tiếp: request cần đi qua tất cả&quot;]
+        direction LR
+        L1[&quot;LB 99,99%&quot;] --&gt; A1[&quot;API 99,9%&quot;] --&gt; D1[&quot;DB 99,95%&quot;]
+    end
+    subgraph SS[&quot;Song song: chỉ chết khi mọi bản cùng chết&quot;]
+        direction TB
+        A2[&quot;API bản 1: 99,9%&quot;]
+        A3[&quot;API bản 2: 99,9%&quot;]
+    end
+    NT --&gt; T1[&quot;≈ 99,84% → ~14 giờ chết/năm&quot;]
+    SS --&gt; T2[&quot;1 − 0,001² = 99,9999%&quot;]</pre>
+</section>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/svg-pan-zoom@3.6.2/dist/svg-pan-zoom.min.js"></script>
+<script type="module">
+  import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+  mermaid.initialize({ startOnLoad: false, theme: "default", securityLevel: "strict" });
+  const cards = document.querySelectorAll(".card");
+  for (const [i, card] of cards.entries()) {
+    const stage = card.querySelector(".stage");
+    const code = card.querySelector(".src").textContent;
+    try {
+      const { svg } = await mermaid.render("d" + i, code);
+      stage.innerHTML = svg;
+      const el = stage.querySelector("svg");
+      el.removeAttribute("style");
+      const pz = svgPanZoom(el, { zoomEnabled: true, controlIconsEnabled: false, fit: true, center: true, minZoom: 0.2, maxZoom: 20, zoomScaleSensitivity: 0.3 });
+      const reset = () => { pz.resize(); pz.fit(); pz.center(); };
+      card.querySelector("[data-a=in]").onclick = () => pz.zoomIn();
+      card.querySelector("[data-a=out]").onclick = () => pz.zoomOut();
+      card.querySelector("[data-a=reset]").onclick = reset;
+      card.querySelector("[data-a=full]").onclick = async () => {
+        if (document.fullscreenElement) await document.exitFullscreen();
+        else await card.requestFullscreen();
+      };
+      card.addEventListener("fullscreenchange", () => setTimeout(reset, 50));
+      window.addEventListener("resize", () => pz.resize());
+    } catch (e) {
+      stage.textContent = "Không vẽ được sơ đồ: " + e.message;
+    }
+  }
+</script>
+</body>
+</html>
