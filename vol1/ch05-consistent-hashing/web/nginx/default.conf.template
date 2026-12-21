@@ -1,0 +1,24 @@
+# Serves the UI and forwards /api to the router replicas.
+# A template: the nginx image fills ${ROUTER_HOST} and ${NGINX_LOCAL_RESOLVERS}
+# (read from /etc/resolv.conf) at startup, so one image works in compose and Kubernetes.
+upstream router {
+    zone router 64k;
+    server ${ROUTER_HOST}:8080 resolve;
+}
+
+server {
+    listen 80;
+    resolver ${NGINX_LOCAL_RESOLVERS} valid=5s ipv6=off;
+    root /usr/share/nginx/html;
+
+    location / {
+        try_files $uri /index.html;
+    }
+
+    location /api/ {
+        proxy_pass http://router;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_read_timeout 60s;   # adding a node with many keys waits for the rebalance
+    }
+}

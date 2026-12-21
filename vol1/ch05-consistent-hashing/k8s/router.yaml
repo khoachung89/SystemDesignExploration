@@ -1,0 +1,41 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: router
+spec:
+  selector: { app: router }
+  ports: [{ name: http, port: 8080 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: router
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: router }
+  template:
+    metadata:
+      labels: { app: router }
+    spec:
+      securityContext: { runAsNonRoot: true, runAsUser: 10001 }
+      containers:
+        - name: router
+          image: sd-ch05/server:dev
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/router"]
+          env:
+            - { name: LISTEN, value: ":8080" }
+            - { name: VNODES, value: "100" }
+            - { name: REPLICAS, value: "2" }
+            # Membership comes from the headless Service, so both routers build the same ring.
+            - { name: DISCOVER_SERVICE, value: cache.sd-ch05.svc.cluster.local }
+            - { name: DISCOVER_INTERVAL, value: 5s }
+            # Two routers can race during a change; a periodic pass cleans up stray copies.
+            - { name: REBALANCE_EVERY, value: 60s }
+          ports: [{ name: http, containerPort: 8080 }]
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+          resources:
+            requests: { cpu: 50m, memory: 32Mi }
+            limits: { memory: 128Mi }

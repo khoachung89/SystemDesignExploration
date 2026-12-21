@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chương 5 · Băm nhất quán (consistent hashing) · sơ đồ</title>
+<style>
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: #f4f6f8; color: #1f2933; }
+  header { padding: 20px 28px 4px; }
+  header h1 { margin: 0 0 4px; font-size: 1.4rem; }
+  header p { margin: 0; color: #6b7280; font-size: .9rem; }
+  nav { padding: 8px 28px; display: flex; flex-wrap: wrap; gap: 6px; }
+  nav a { font-size: .8rem; background: #fff; border: 1px solid #d1d5db; border-radius: 999px; padding: 3px 10px; color: #1f2933; text-decoration: none; }
+  main { padding: 8px 28px 40px; display: grid; gap: 20px; }
+  .card { background: #fff; border-radius: 10px; box-shadow: 0 1px 3px rgba(0,0,0,.08); overflow: hidden; }
+  .card h2 { font-size: 1rem; margin: 0; padding: 12px 16px; border-bottom: 1px solid #eef0f3; display: flex; justify-content: space-between; align-items: center; }
+  .tools button { border: 1px solid #d1d5db; background: #fff; border-radius: 6px; width: 30px; height: 28px; cursor: pointer; font-size: .95rem; margin-left: 4px; }
+  .tools button:hover { background: #eef2f7; }
+  .stage { height: 520px; cursor: grab; }
+  .stage:active { cursor: grabbing; }
+  .stage svg { width: 100%; height: 100%; max-width: none !important; }
+  .card:fullscreen { display: flex; flex-direction: column; border-radius: 0; }
+  .card:fullscreen .stage { flex: 1; height: auto; }
+  .src { display: none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Chương 5 · Băm nhất quán (consistent hashing)</h1>
+  <p>Cuộn chuột để phóng to/thu nhỏ, kéo để di chuyển, ⛶ để xem toàn màn hình, ⟲ để về ban đầu. Sinh tự động từ README.md.</p>
+</header>
+<nav><a href="#d1">1. Bài toán</a><a href="#d2">2. Kiến trúc</a><a href="#d3">3. Vòng băm hoạt động thế nào</a><a href="#d4">Node ảo (vnode)</a><a href="#d5">Node ảo (vnode) (2)</a><a href="#d6">4. So sánh 3 cách chia</a><a href="#d7">5. Đường đi của đọc và ghi</a><a href="#d8">6. Thêm, bớt node và cân bằng lại</a><a href="#d9">7. Khi một node sập</a><a href="#d10">8. Trên Kubernetes</a></nav>
+<main>
+<section class="card" id="d1">
+  <h2><span>1. Bài toán</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart LR
+    subgraph Truoc[&quot;Trước: 4 node, node = hash % 4&quot;]
+        K1[&quot;key A → hash 13 → node 1&quot;]
+        K2[&quot;key B → hash 22 → node 2&quot;]
+        K3[&quot;key C → hash 31 → node 3&quot;]
+    end
+    subgraph Sau[&quot;Sau: 5 node, node = hash % 5&quot;]
+        J1[&quot;key A → hash 13 → node 3 ✗&quot;]
+        J2[&quot;key B → hash 22 → node 2 ✓&quot;]
+        J3[&quot;key C → hash 31 → node 1 ✗&quot;]
+    end
+    Truoc --&gt;|&quot;thêm 1 node&quot;| Sau
+    Sau --&gt; X[&quot;≈ 80% key đổi chỗ&lt;br/&gt;cache trống, DB chịu tải dồn&quot;]</pre>
+</section>
+<section class="card" id="d2">
+  <h2><span>2. Kiến trúc</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart LR
+    B[Trình duyệt / curl] --&gt;|&quot;:3000&quot;| N[&quot;nginx&lt;br/&gt;UI tĩnh + reverse proxy /api&quot;]
+    N --&gt; R[&quot;Router (Go)&lt;br/&gt;giữ vòng băm&lt;br/&gt;đọc/ghi, cân bằng lại&quot;]
+    R --&gt;|&quot;PUT/GET /kv/key&quot;| C1[(&quot;node-1&quot;)]
+    R --&gt; C2[(&quot;node-2&quot;)]
+    R --&gt; C3[(&quot;node-3&quot;)]
+    R --&gt; C4[(&quot;node-4&quot;)]
+    R -.-&gt;|&quot;dự phòng, thêm từ UI&quot;| C5[(&quot;node-5&quot;)]
+    R -.-&gt;|&quot;/healthz mỗi 2 giây&quot;| C1</pre>
+</section>
+<section class="card" id="d3">
+  <h2><span>3. Vòng băm hoạt động thế nào</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">sequenceDiagram
+    participant K as key &quot;user:00042&quot;
+    participant H as Hàm băm
+    participant V as Vòng (danh sách điểm đã sắp xếp)
+    K-&gt;&gt;H: FNV-1a 64 bit + trộn SplitMix64
+    H--&gt;&gt;K: 0x6b3f… (≈ 41,9% vòng)
+    K-&gt;&gt;V: tìm điểm đầu tiên ≥ 0x6b3f… (tìm nhị phân)
+    V--&gt;&gt;K: node-3#57 → chủ chính là node-3
+    K-&gt;&gt;V: đi tiếp, bỏ qua điểm của node-3
+    V--&gt;&gt;K: node-1#12 → bản sao ở node-1</pre>
+</section>
+<section class="card" id="d4">
+  <h2><span>Node ảo (vnode)</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">pie showData title 1 vnode mỗi node: phần vòng (%) của node-1..4
+    &quot;node-1&quot; : 12.5
+    &quot;node-2&quot; : 67.7
+    &quot;node-3&quot; : 9.2
+    &quot;node-4&quot; : 10.5</pre>
+</section>
+<section class="card" id="d5">
+  <h2><span>Node ảo (vnode) (2)</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">pie showData title 100 vnode mỗi node: phần vòng (%) của cùng 4 node
+    &quot;node-1&quot; : 24.7
+    &quot;node-2&quot; : 27.7
+    &quot;node-3&quot; : 20.6
+    &quot;node-4&quot; : 26.9</pre>
+</section>
+<section class="card" id="d6">
+  <h2><span>4. So sánh 3 cách chia</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart TD
+    A{&quot;Số node có&lt;br/&gt;thay đổi không?&quot;} --&gt;|&quot;Không bao giờ&quot;| M[&quot;hash % N&lt;br/&gt;đơn giản, đều nhất&quot;]
+    A --&gt;|&quot;Có&quot;| B{&quot;Bao nhiêu node?&quot;}
+    B --&gt;|&quot;Vài chục trở xuống&quot;| R[&quot;Rendezvous&lt;br/&gt;không cần giữ vòng, rất đều&quot;]
+    B --&gt;|&quot;Hàng trăm, hoặc cần trọng số&lt;br/&gt;và tra key cực nhanh&quot;| C[&quot;Vòng băm + vnode&quot;]
+    C --&gt; D{&quot;Tải vẫn lệch?&quot;}
+    D --&gt;|&quot;Có&quot;| E[&quot;Tăng vnode,&lt;br/&gt;hoặc đặt trọng số theo sức máy&quot;]</pre>
+</section>
+<section class="card" id="d7">
+  <h2><span>5. Đường đi của đọc và ghi</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">sequenceDiagram
+    participant U as Client
+    participant R as Router
+    participant P as Chủ chính (node-3)
+    participant S as Bản sao (node-1)
+    U-&gt;&gt;R: PUT /api/kv/user:00042 &quot;…&quot;
+    R-&gt;&gt;R: tra vòng → [node-3, node-1]&lt;br/&gt;phiên bản = thời gian hiện tại (ns)
+    par ghi song song
+        R-&gt;&gt;P: PUT /kv/user:00042?version=…
+        R-&gt;&gt;S: PUT /kv/user:00042?version=…
+    end
+    P--&gt;&gt;R: applied
+    S--&gt;&gt;R: applied
+    R--&gt;&gt;U: acks = [node-1, node-3]
+    U-&gt;&gt;R: GET /api/kv/user:00042
+    R-&gt;&gt;P: GET /kv/user:00042
+    alt node-3 trả lời
+        P--&gt;&gt;R: giá trị
+    else node-3 sập hoặc không có
+        R-&gt;&gt;S: GET /kv/user:00042
+        S--&gt;&gt;R: giá trị
+    end
+    R--&gt;&gt;U: giá trị + served_by</pre>
+</section>
+<section class="card" id="d8">
+  <h2><span>6. Thêm, bớt node và cân bằng lại</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">sequenceDiagram
+    participant UI as UI / admin
+    participant R as Router
+    participant Old as Các node cũ
+    participant New as node-5
+    UI-&gt;&gt;R: POST /api/nodes {&quot;name&quot;:&quot;node-5&quot;}
+    R-&gt;&gt;R: vòng mới = vòng cũ + 100 điểm của node-5&lt;br/&gt;(đổi vòng trước, ghi mới đi đúng chỗ ngay)
+    R-&gt;&gt;Old: GET /keys (danh sách key + phiên bản)
+    R-&gt;&gt;New: GET /keys
+    loop mỗi key có chủ thay đổi
+        R-&gt;&gt;Old: GET /kv/key (bản mới nhất)
+        R-&gt;&gt;New: PUT /kv/key?version=…
+        R-&gt;&gt;Old: DELETE /kv/key ở node không còn là chủ
+    end
+    R--&gt;&gt;UI: keys_moved ≈ 20%, copies, deletes, thời gian</pre>
+</section>
+<section class="card" id="d9">
+  <h2><span>7. Khi một node sập</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart TD
+    A[&quot;Router gọi /healthz&lt;br/&gt;mỗi 2 giây&quot;] --&gt; B{&quot;node-2 trả lời?&quot;}
+    B --&gt;|&quot;có&quot;| A
+    B --&gt;|&quot;không, lần thứ 3 liên tiếp&quot;| C[&quot;Đánh dấu node-2 sập&quot;]
+    C --&gt; D[&quot;Bỏ node-2 khỏi vòng&lt;br/&gt;(AUTO_EVICT=true)&quot;]
+    D --&gt; E[&quot;Cân bằng lại:&lt;br/&gt;key của node-2 giờ có chủ mới&quot;]
+    E --&gt; F[&quot;Chép từ bản sao còn sống&lt;br/&gt;tới chủ mới → lại đủ 2 bản&quot;]
+    C -.-&gt;|&quot;trong lúc chờ&quot;| G[&quot;Đọc vẫn được:&lt;br/&gt;router thử bản sao&quot;]</pre>
+</section>
+<section class="card" id="d10">
+  <h2><span>8. Trên Kubernetes</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart LR
+    I[Ingress&lt;br/&gt;hashring.localtest.me] --&gt; W[web&lt;br/&gt;nginx + UI]
+    W --&gt; RS[&quot;Service router&quot;]
+    RS --&gt; R1[&quot;router #1&quot;]
+    RS --&gt; R2[&quot;router #2&quot;]
+    R1 -.-&gt;|&quot;SRV _http._tcp.cache…&lt;br/&gt;mỗi 5 giây&quot;| HS[&quot;Headless Service cache&lt;br/&gt;(clusterIP: None)&quot;]
+    R2 -.-&gt; HS
+    HS --- S0[&quot;cache-0&quot;]
+    HS --- S1[&quot;cache-1&quot;]
+    HS --- S2[&quot;cache-2&quot;]
+    HS --- S3[&quot;cache-3&quot;]
+    subgraph SS[&quot;StatefulSet cache (replicas: 4)&quot;]
+        S0
+        S1
+        S2
+        S3
+    end</pre>
+</section>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/svg-pan-zoom@3.6.2/dist/svg-pan-zoom.min.js"></script>
+<script type="module">
+  import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+  mermaid.initialize({ startOnLoad: false, theme: "default", securityLevel: "strict" });
+  const cards = document.querySelectorAll(".card");
+  for (const [i, card] of cards.entries()) {
+    const stage = card.querySelector(".stage");
+    const code = card.querySelector(".src").textContent;
+    try {
+      const { svg } = await mermaid.render("d" + i, code);
+      stage.innerHTML = svg;
+      const el = stage.querySelector("svg");
+      el.removeAttribute("style");
+      const pz = svgPanZoom(el, { zoomEnabled: true, controlIconsEnabled: false, fit: true, center: true, minZoom: 0.2, maxZoom: 20, zoomScaleSensitivity: 0.3 });
+      const reset = () => { pz.resize(); pz.fit(); pz.center(); };
+      card.querySelector("[data-a=in]").onclick = () => pz.zoomIn();
+      card.querySelector("[data-a=out]").onclick = () => pz.zoomOut();
+      card.querySelector("[data-a=reset]").onclick = reset;
+      card.querySelector("[data-a=full]").onclick = async () => {
+        if (document.fullscreenElement) await document.exitFullscreen();
+        else await card.requestFullscreen();
+      };
+      card.addEventListener("fullscreenchange", () => setTimeout(reset, 50));
+      window.addEventListener("resize", () => pz.resize());
+    } catch (e) {
+      stage.textContent = "Không vẽ được sơ đồ: " + e.message;
+    }
+  }
+</script>
+</body>
+</html>

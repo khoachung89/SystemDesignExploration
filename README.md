@@ -33,7 +33,7 @@ python3 tools/build_diagrams_html.py vol1/<thư-mục-chương>/README.md
 | 2 | [Ước lượng nhanh (back-of-the-envelope)](vol1/ch02-back-of-the-envelope-estimation/) | Next.js 16 (BFF proxy) · Python/FastAPI · PostgreSQL · Redis · đo độ trễ thực tế | ✅ Xong |
 | 3 | Khung trả lời phỏng vấn system design | Chương về quy trình phỏng vấn, không có hệ thống để dựng nên không có project riêng | — |
 | 4 | [Rate limiter](vol1/ch04-rate-limiter/) | Rust/axum gateway · Redis Lua (5 thuật toán) · React · nginx · Prometheus · K8s (HPA, ConfigMap nạp lại nóng) | ✅ Xong |
-| 5 | Consistent hashing | | ⏳ |
+| 5 | [Băm nhất quán (consistent hashing)](vol1/ch05-consistent-hashing/) | Go (chỉ thư viện chuẩn) router + cache node · vòng băm, vnode, rendezvous · React · nginx · K8s (StatefulSet, headless Service) | ✅ Xong |
 | 6 | Key-value store | | ⏳ |
 | 7 | Sinh ID duy nhất phân tán | | ⏳ |
 | 8 | Rút gọn URL | | ⏳ |

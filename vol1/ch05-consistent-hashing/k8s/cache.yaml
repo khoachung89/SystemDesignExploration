@@ -1,0 +1,56 @@
+# Cache nodes as a StatefulSet: each pod keeps a stable name (cache-0, cache-1, ...),
+# and that name is what the router hashes onto the ring. A Deployment would give
+# random pod names, so every restart would look like a brand-new node.
+apiVersion: v1
+kind: Service
+metadata:
+  name: cache
+spec:
+  clusterIP: None            # headless: DNS returns one record per ready pod
+  selector: { app: cache }
+  ports:
+    - name: http             # the router looks up the SRV record _http._tcp.cache...
+      port: 8081
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: cache
+spec:
+  serviceName: cache
+  replicas: 4
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels: { app: cache }
+  template:
+    metadata:
+      labels: { app: cache }
+    spec:
+      terminationGracePeriodSeconds: 30
+      securityContext: { runAsNonRoot: true, runAsUser: 10001 }
+      containers:
+        - name: cache
+          image: sd-ch05/server:dev
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/cachenode"]
+          env:
+            - name: NAME
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
+            - name: LISTEN
+              value: ":8081"
+          ports: [{ name: http, containerPort: 8081 }]
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 2
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 10
+          lifecycle:
+            # On scale-down the pod leaves DNS at once but keeps serving for 15 s.
+            # The router notices it is gone, takes it off the ring and copies its keys away
+            # while it can still be read: a graceful drain.
+            preStop:
+              sleep: { seconds: 15 }
+          resources:
+            requests: { cpu: 50m, memory: 32Mi }
+            limits: { memory: 128Mi }

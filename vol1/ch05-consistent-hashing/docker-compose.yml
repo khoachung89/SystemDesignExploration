@@ -1,0 +1,38 @@
+# Chương 5 · Consistent hashing
+#   docker compose up --build -d     → UI: http://localhost:3000
+#   ./scripts/smoke-test.sh
+name: sd-ch05
+
+x-node: &node
+  build: ./server
+  image: sd-ch05/server:dev
+  command: ["/bin/cachenode"]
+  restart: unless-stopped
+
+services:
+  web:
+    build: ./web
+    image: sd-ch05/web:dev
+    ports: ["3000:80"]
+    depends_on: [router]
+
+  router:
+    build: ./server
+    image: sd-ch05/server:dev
+    command: ["/bin/router"]
+    environment:
+      LISTEN: ":8080"
+      VNODES: "100"
+      REPLICAS: "2"
+      AUTO_EVICT: "true"
+      # 4 nodes on the ring at start, node-5 waits as a spare you can add from the UI.
+      NODES: "node-1=http://node-1:8081,node-2=http://node-2:8081,node-3=http://node-3:8081,node-4=http://node-4:8081"
+      SPARE_NODES: "node-5=http://node-5:8081"
+    ports: ["127.0.0.1:8080:8080"]
+    depends_on: [node-1, node-2, node-3, node-4, node-5]
+
+  node-1: { <<: *node, environment: { NAME: node-1 } }
+  node-2: { <<: *node, environment: { NAME: node-2 } }
+  node-3: { <<: *node, environment: { NAME: node-3 } }
+  node-4: { <<: *node, environment: { NAME: node-4 } }
+  node-5: { <<: *node, environment: { NAME: node-5 } }
