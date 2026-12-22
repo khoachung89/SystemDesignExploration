@@ -1,0 +1,101 @@
+apiVersion: v1
+kind: Secret
+metadata: { name: gannhau, namespace: sd-v2-ch02 }
+stringData:
+  POSTGRES_USER: gannhau
+  POSTGRES_PASSWORD: gannhau
+  POSTGRES_DB: gannhau
+  DATABASE_URL: postgresql://gannhau:gannhau@postgres:5432/gannhau
+  REDIS_URL: redis://redis:6379/0
+  SIGNING_SECRET: change-me-in-real-life
+---
+apiVersion: v1
+kind: Service
+metadata: { name: postgres, namespace: sd-v2-ch02 }
+spec:
+  selector: { app: postgres }
+  ports: [{ port: 5432 }]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: postgres, namespace: sd-v2-ch02 }
+spec:
+  serviceName: postgres
+  replicas: 1
+  selector: { matchLabels: { app: postgres } }
+  template:
+    metadata: { labels: { app: postgres } }
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:17-alpine
+          envFrom: [{ secretRef: { name: gannhau } }]
+          env: [{ name: PGDATA, value: /var/lib/postgresql/data/pgdata }]
+          ports: [{ containerPort: 5432 }]
+          readinessProbe:
+            exec: { command: ["pg_isready", "-U", "gannhau"] }
+            periodSeconds: 3
+          volumeMounts: [{ name: data, mountPath: /var/lib/postgresql/data }]
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: { requests: { storage: 2Gi } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: redis, namespace: sd-v2-ch02 }
+spec:
+  selector: { app: redis }
+  ports: [{ port: 6379 }]
+---
+# Last known positions (TTL), friend-list change events and the history stream.
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: redis, namespace: sd-v2-ch02 }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: redis } }
+  template:
+    metadata: { labels: { app: redis } }
+    spec:
+      containers:
+        - name: redis
+          image: redis:7-alpine
+          ports: [{ containerPort: 6379 }]
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits: { memory: 512Mi }
+---
+# Pub/sub nodes. A headless Service gives each a stable name
+# (pubsub-0.pubsub, pubsub-1.pubsub) so the hash ring stays the same
+# across restarts. To add a node, raise replicas and add it to PUBSUB_URLS.
+apiVersion: v1
+kind: Service
+metadata: { name: pubsub, namespace: sd-v2-ch02 }
+spec:
+  clusterIP: None
+  selector: { app: pubsub }
+  ports: [{ port: 6379 }]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: pubsub, namespace: sd-v2-ch02 }
+spec:
+  serviceName: pubsub
+  replicas: 2
+  selector: { matchLabels: { app: pubsub } }
+  template:
+    metadata: { labels: { app: pubsub } }
+    spec:
+      containers:
+        - name: redis
+          image: redis:7-alpine
+          args: ["redis-server", "--save", "", "--appendonly", "no"]
+          ports: [{ containerPort: 6379 }]
+          readinessProbe:
+            exec: { command: ["redis-cli", "ping"] }
+            periodSeconds: 3
+          resources:
+            requests: { cpu: 200m, memory: 64Mi }
+            limits: { memory: 256Mi }

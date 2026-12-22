@@ -1,0 +1,89 @@
+# Tập 2, chương 2: bạn bè ở gần ("Gần Nhau").
+# `docker compose up --build -d`, then open http://localhost:3000 and pick a person.
+# 300 simulated friends start walking around Hà Nội a few seconds later.
+name: sd-v2-ch02
+
+x-env: &env
+  DATABASE_URL: postgresql://gannhau:gannhau@db:5432/gannhau
+  REDIS_URL: redis://redis:6379/0
+  SIGNING_SECRET: change-me-in-real-life
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment: { POSTGRES_USER: gannhau, POSTGRES_PASSWORD: gannhau, POSTGRES_DB: gannhau }
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U gannhau"], interval: 2s, timeout: 3s, retries: 30 }
+
+  # Last known positions (with a TTL), friend-list change events, history stream.
+  redis:
+    image: redis:7-alpine
+    healthcheck: { test: ["CMD", "redis-cli", "ping"], interval: 2s, timeout: 3s, retries: 30 }
+
+  # Pub/sub only: one channel per user, spread over two nodes by consistent hashing.
+  # Nothing is stored here, so no persistence.
+  pubsub-1:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck: { test: ["CMD", "redis-cli", "ping"], interval: 2s, timeout: 3s, retries: 30 }
+  pubsub-2:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck: { test: ["CMD", "redis-cli", "ping"], interval: 2s, timeout: 3s, retries: 30 }
+
+  api:
+    build: ./api
+    environment: *env
+    depends_on:
+      db: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+
+  # Moves location updates from the Redis stream into PostgreSQL in batches.
+  history:
+    build: ./api
+    command: ["python", "-m", "app.history"]
+    environment: *env
+    depends_on:
+      api: { condition: service_healthy }
+
+  # Stateful only in memory (who is connected here). Scale with --scale gateway=4.
+  gateway:
+    build: ./gateway
+    environment:
+      <<: *env
+      PUBSUB_URLS: redis://pubsub-1:6379/0,redis://pubsub-2:6379/0
+      API_URL: http://api:8000
+    deploy: { replicas: 2 }
+    depends_on:
+      api: { condition: service_healthy }
+      pubsub-1: { condition: service_healthy }
+      pubsub-2: { condition: service_healthy }
+    healthcheck: { test: ["CMD", "wget", "-qO-", "http://localhost:8080/healthz"], interval: 3s, timeout: 3s, retries: 30 }
+
+  # Simulated people with real WebSocket connections, through the web entry point.
+  sim:
+    build: ./gateway
+    command: ["node", "dist/sim.js"]
+    environment:
+      GATEWAY_URL: ws://web/ws
+      API_URL: http://api:8000
+      SIM_USERS: "300"
+      SIM_EVERY_MS: "5000"
+    depends_on:
+      gateway: { condition: service_healthy }
+      web: { condition: service_started }
+
+  web:
+    build: ./web
+    ports: ["3000:80"]
+    depends_on:
+      api: { condition: service_healthy }
+      gateway: { condition: service_healthy }
+
+volumes:
+  pgdata:

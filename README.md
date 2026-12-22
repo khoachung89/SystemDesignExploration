@@ -51,7 +51,7 @@ python3 tools/build_diagrams_html.py vol1/<thư-mục-chương>/README.md
 | # | Chủ đề | Trạng thái |
 |---|---|---|
 | 1 | [Tìm địa điểm gần: geohash và quadtree](vol2/ch01-proximity-service/) · Rust/axum (chỉ mục trong RAM), Python FastAPI + outbox, PostgreSQL, Redis Stream + đệm, React canvas, nginx, k8s HPA | ✅ Xong |
-| 2 | Nearby friends | ⏳ |
+| 2 | [Bạn bè ở gần: WebSocket và pub/sub chia shard](vol2/ch02-nearby-friends/) · Node.js/TS gateway WebSocket ×2, Redis pub/sub 2 shard (băm nhất quán), Python FastAPI + worker lịch sử, PostgreSQL, React radar, k8s HPA | ✅ Xong |
 | 3 | Google Maps | ⏳ |
 | 4 | Distributed message queue | ⏳ |
 | 5 | Metrics monitoring & alerting | ⏳ |

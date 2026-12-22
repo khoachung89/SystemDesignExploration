@@ -1,0 +1,166 @@
+apiVersion: v1
+kind: Service
+metadata: { name: api, namespace: sd-v2-ch02 }
+spec:
+  selector: { app: api }
+  ports: [{ port: 8000 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: api, namespace: sd-v2-ch02 }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: api } }
+  template:
+    metadata: { labels: { app: api } }
+    spec:
+      containers:
+        - name: api
+          image: sd-v2-ch02-api:latest
+          imagePullPolicy: IfNotPresent
+          envFrom: [{ secretRef: { name: gannhau } }]
+          ports: [{ containerPort: 8000 }]
+          readinessProbe:
+            httpGet: { path: /healthz, port: 8000 }
+            periodSeconds: 3
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits: { memory: 512Mi }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: history, namespace: sd-v2-ch02 }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: history } }
+  template:
+    metadata: { labels: { app: history } }
+    spec:
+      containers:
+        - name: history
+          image: sd-v2-ch02-api:latest
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "app.history"]
+          envFrom: [{ secretRef: { name: gannhau } }]
+          resources:
+            requests: { cpu: 100m, memory: 64Mi }
+            limits: { memory: 256Mi }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: gateway, namespace: sd-v2-ch02 }
+spec:
+  selector: { app: gateway }
+  ports: [{ port: 8080 }]
+---
+# WebSocket gateways. A pod being removed sends "going away" to its clients,
+# which reconnect (with jitter) to another pod. preStop gives the Service time
+# to stop sending new connections before that happens.
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: gateway, namespace: sd-v2-ch02 }
+spec:
+  replicas: 3
+  strategy: { rollingUpdate: { maxUnavailable: 0, maxSurge: 1 } }
+  selector: { matchLabels: { app: gateway } }
+  template:
+    metadata: { labels: { app: gateway } }
+    spec:
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: gateway
+          image: sd-v2-ch02-gateway:latest
+          imagePullPolicy: IfNotPresent
+          envFrom: [{ secretRef: { name: gannhau } }]
+          env:
+            - { name: API_URL, value: http://api:8000 }
+            - { name: PUBSUB_URLS, value: "redis://pubsub-0.pubsub:6379/0,redis://pubsub-1.pubsub:6379/0" }
+          ports: [{ containerPort: 8080 }]
+          readinessProbe:
+            httpGet: { path: /healthz, port: 8080 }
+            periodSeconds: 3
+          lifecycle:
+            preStop: { sleep: { seconds: 5 } }
+          resources:
+            requests: { cpu: 200m, memory: 128Mi }
+            limits: { memory: 512Mi }
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: { name: gateway, namespace: sd-v2-ch02 }
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: gateway }
+  minReplicas: 3
+  maxReplicas: 20
+  metrics:
+    - type: Resource
+      resource: { name: cpu, target: { type: Utilization, averageUtilization: 60 } }
+  behavior:
+    # Scaling in drops live connections, so do it slowly.
+    scaleDown: { stabilizationWindowSeconds: 600, policies: [{ type: Pods, value: 1, periodSeconds: 120 }] }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: web, namespace: sd-v2-ch02 }
+spec:
+  selector: { app: web }
+  ports: [{ port: 80 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: web, namespace: sd-v2-ch02 }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: web } }
+  template:
+    metadata: { labels: { app: web } }
+    spec:
+      containers:
+        - name: web
+          image: sd-v2-ch02-web:latest
+          imagePullPolicy: IfNotPresent
+          env:
+            - { name: API_HOST, value: api.sd-v2-ch02.svc.cluster.local }
+            - { name: GATEWAY_HOST, value: gateway.sd-v2-ch02.svc.cluster.local }
+          ports: [{ containerPort: 80 }]
+          readinessProbe:
+            httpGet: { path: /, port: 80 }
+            periodSeconds: 3
+---
+# Simulated people. Remove this Deployment for a quiet cluster.
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: sim, namespace: sd-v2-ch02 }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: sim } }
+  template:
+    metadata: { labels: { app: sim } }
+    spec:
+      containers:
+        - name: sim
+          image: sd-v2-ch02-gateway:latest
+          imagePullPolicy: IfNotPresent
+          command: ["node", "dist/sim.js"]
+          env:
+            - { name: GATEWAY_URL, value: ws://gateway:8080/ws }
+            - { name: API_URL, value: http://api:8000 }
+            - { name: SIM_USERS, value: "300" }
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: web
+  namespace: sd-v2-ch02
+  annotations:
+    # ingress-nginx: keep WebSockets open
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+spec:
+  rules:
+    - host: gannhau.localtest.me
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: { service: { name: web, port: { number: 80 } } }
