@@ -1,0 +1,66 @@
+# nginx in front of everything. It also plays the CDN for map pictures:
+#   /tiles/    base map PNGs, cached here for a day (they only change when the city is rebuilt)
+#   /traffic/  traffic overlay PNGs, cached for 15 s (the colours change as cars move)
+#   /v1/       routing (Go), round robin over the router replicas
+#   /v1/locations and /api/  location upload, search, incidents (Python)
+
+proxy_cache_path /var/cache/nginx/tiles levels=1:2 keys_zone=tilecache:20m max_size=500m inactive=7d use_temp_path=off;
+
+upstream api {
+    zone api 64k;
+    server ${API_HOST}:8000 resolve;
+}
+upstream router {
+    zone router 64k;
+    server ${ROUTER_HOST}:8080 resolve;
+}
+upstream tiles {
+    zone tiles 64k;
+    server ${TILES_HOST}:8081 resolve;
+}
+
+server {
+    listen 80;
+    resolver ${NGINX_LOCAL_RESOLVERS} valid=5s ipv6=off;
+    root /usr/share/nginx/html;
+
+    location / {
+        try_files $uri /index.html;
+    }
+
+    location /api/ {
+        proxy_pass http://api;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+    }
+
+    location = /v1/locations {
+        proxy_pass http://api;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        client_max_body_size 64k;
+    }
+
+    location /v1/ {
+        proxy_pass http://router;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+    }
+
+    location /tiles/ {
+        proxy_pass http://tiles;
+        proxy_cache tilecache;
+        proxy_cache_valid 200 1d;
+        proxy_cache_lock on;            # 100 people asking for the same new tile: one render
+        add_header X-Cache-Status $upstream_cache_status always;
+    }
+
+    location /traffic/ {
+        proxy_pass http://tiles;
+        proxy_cache tilecache;
+        proxy_cache_key $uri;           # the browser's ?t= only busts its own cache, not ours
+        proxy_cache_valid 200 15s;
+        proxy_cache_lock on;
+        add_header X-Cache-Status $upstream_cache_status always;
+    }
+}

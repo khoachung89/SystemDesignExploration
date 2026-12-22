@@ -1,0 +1,159 @@
+apiVersion: v1
+kind: Service
+metadata: { name: router, namespace: sd-v2-ch03 }
+spec:
+  selector: { app: router }
+  ports: [{ port: 8080 }]
+---
+# Stateless. Each pod keeps an LRU of routing tiles it downloaded from objstore.
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: router, namespace: sd-v2-ch03 }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: router } }
+  template:
+    metadata: { labels: { app: router } }
+    spec:
+      containers:
+        - name: router
+          image: sd-v2-ch03-router:latest
+          imagePullPolicy: IfNotPresent
+          envFrom: [{ secretRef: { name: loidi } }]
+          env: [{ name: TILE_CACHE, value: "60" }]
+          ports: [{ containerPort: 8080 }]
+          readinessProbe:
+            httpGet: { path: /healthz, port: 8080 }
+            periodSeconds: 3
+          resources:
+            requests: { cpu: 200m, memory: 64Mi }
+            limits: { memory: 256Mi }
+---
+# Route planning is pure CPU, so CPU is the right signal to scale on.
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: { name: router, namespace: sd-v2-ch03 }
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: router }
+  minReplicas: 2
+  maxReplicas: 12
+  metrics:
+    - type: Resource
+      resource: { name: cpu, target: { type: Utilization, averageUtilization: 65 } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: tiles, namespace: sd-v2-ch03 }
+spec:
+  selector: { app: tiles }
+  ports: [{ port: 8081 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: tiles, namespace: sd-v2-ch03 }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: tiles } }
+  template:
+    metadata: { labels: { app: tiles } }
+    spec:
+      containers:
+        - name: tiles
+          image: sd-v2-ch03-router:latest
+          imagePullPolicy: IfNotPresent
+          command: ["tiles"]
+          envFrom: [{ secretRef: { name: loidi } }]
+          env: [{ name: TILE_CACHE, value: "60" }]
+          ports: [{ containerPort: 8081 }]
+          readinessProbe:
+            httpGet: { path: /healthz, port: 8081 }
+            periodSeconds: 3
+---
+apiVersion: v1
+kind: Service
+metadata: { name: api, namespace: sd-v2-ch03 }
+spec:
+  selector: { app: api }
+  ports: [{ port: 8000 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: api, namespace: sd-v2-ch03 }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: api } }
+  template:
+    metadata: { labels: { app: api } }
+    spec:
+      containers:
+        - name: api
+          image: sd-v2-ch03-api:latest
+          imagePullPolicy: IfNotPresent
+          envFrom: [{ secretRef: { name: loidi } }]
+          ports: [{ containerPort: 8000 }]
+          readinessProbe:
+            httpGet: { path: /healthz, port: 8000 }
+            periodSeconds: 3
+---
+# One pod on purpose: it keeps each driver's last point in memory to work out
+# speed, so two pods splitting the stream would each see only half the points.
+# To scale, shard the stream by driver (gps:0..N) and run one pod per shard.
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: traffic, namespace: sd-v2-ch03 }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: traffic } }
+  template:
+    metadata: { labels: { app: traffic } }
+    spec:
+      containers:
+        - name: traffic
+          image: sd-v2-ch03-api:latest
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "app.traffic"]
+          envFrom: [{ secretRef: { name: loidi } }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: sim, namespace: sd-v2-ch03 }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: sim } }
+  template:
+    metadata: { labels: { app: sim } }
+    spec:
+      containers:
+        - name: sim
+          image: sd-v2-ch03-api:latest
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "app.sim"]
+          envFrom: [{ secretRef: { name: loidi } }]
+          env: [{ name: SIM_DRIVERS, value: "250" }]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: web, namespace: sd-v2-ch03 }
+spec:
+  type: NodePort
+  selector: { app: web }
+  ports: [{ port: 80, nodePort: 30303 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: web, namespace: sd-v2-ch03 }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: web } }
+  template:
+    metadata: { labels: { app: web } }
+    spec:
+      containers:
+        - name: web
+          image: sd-v2-ch03-web:latest
+          imagePullPolicy: IfNotPresent
+          env:
+            - { name: API_HOST, value: api.sd-v2-ch03.svc.cluster.local }
+            - { name: ROUTER_HOST, value: router.sd-v2-ch03.svc.cluster.local }
+            - { name: TILES_HOST, value: tiles.sd-v2-ch03.svc.cluster.local }
+          ports: [{ containerPort: 80 }]

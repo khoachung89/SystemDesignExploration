@@ -1,0 +1,102 @@
+# Tập 2, chương 3: bản đồ và tìm đường ("Lối Đi").
+# `docker compose up --build -d`, then open http://localhost:3000.
+# The builder makes an invented city, the routers load it in tiles, and
+# 250 simulated cars start driving and sending GPS points a few seconds later.
+name: sd-v2-ch03
+
+x-env: &env
+  DATABASE_URL: postgresql://loidi:loidi@db:5432/loidi
+  REDIS_URL: redis://redis:6379/0
+  ROUTER_URL: http://router:8080
+  TILES_URL: http://objstore/routing
+  API_URL: http://api:8000
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment: { POSTGRES_USER: loidi, POSTGRES_PASSWORD: loidi, POSTGRES_DB: loidi }
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U loidi"], interval: 2s, timeout: 3s, retries: 30 }
+
+  # GPS stream, live segment speeds (traffic:{tile}) and incidents.
+  redis:
+    image: redis:7-alpine
+    healthcheck: { test: ["CMD", "redis-cli", "ping"], interval: 2s, timeout: 3s, retries: 30 }
+
+  # One-shot: road graph -> routing tiles in the object store; names -> PostgreSQL.
+  builder:
+    build: ./builder
+    environment: { <<: *env, MODE: all, TILES_DIR: /data/routing }
+    volumes: [routing:/data/routing]
+    depends_on:
+      db: { condition: service_healthy }
+
+  # Stand-in for S3/GCS: serves the routing tiles as plain files.
+  objstore:
+    build: ./objstore
+    volumes: [routing:/data/routing:ro]
+    depends_on:
+      builder: { condition: service_completed_successfully }
+    healthcheck: { test: ["CMD", "wget", "-qO-", "http://localhost/routing/manifest.json"], interval: 2s, timeout: 3s, retries: 30 }
+
+  # Stateless route planning. Each replica keeps its own LRU of routing tiles.
+  router:
+    build: ./router
+    environment: { <<: *env, TILE_CACHE: "60" }
+    deploy: { replicas: 2 }
+    depends_on:
+      objstore: { condition: service_healthy }
+    healthcheck: { test: ["CMD", "wget", "-qO-", "http://localhost:8080/healthz"], interval: 3s, timeout: 3s, retries: 30 }
+
+  # Draws base map and traffic PNGs. nginx caches what it draws.
+  tiles:
+    build: ./router
+    command: ["tiles"]
+    environment: { <<: *env, TILE_CACHE: "60" }
+    depends_on:
+      objstore: { condition: service_healthy }
+    healthcheck: { test: ["CMD", "wget", "-qO-", "http://localhost:8081/healthz"], interval: 3s, timeout: 3s, retries: 30 }
+
+  # Search, location upload, incidents.
+  api:
+    build: ./api
+    environment: *env
+    depends_on:
+      db: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      builder: { condition: service_completed_successfully }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+
+  # Reads the GPS stream, matches points to road segments, writes live speeds.
+  traffic:
+    build: ./api
+    command: ["python", "-m", "app.traffic"]
+    environment: *env
+    depends_on:
+      redis: { condition: service_healthy }
+      objstore: { condition: service_healthy }
+
+  # 250 simulated cars that drive routes and upload GPS points in batches.
+  sim:
+    build: ./api
+    command: ["python", "-m", "app.sim"]
+    environment: { <<: *env, SIM_DRIVERS: "250" }
+    depends_on:
+      router: { condition: service_healthy }
+      api: { condition: service_healthy }
+
+  web:
+    build: ./web
+    ports: ["3000:80"]
+    depends_on:
+      api: { condition: service_healthy }
+      router: { condition: service_healthy }
+      tiles: { condition: service_healthy }
+
+volumes:
+  pgdata:
+  routing:

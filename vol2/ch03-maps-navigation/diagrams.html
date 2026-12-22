@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chương 3 · Bản đồ và tìm đường (&quot;Lối Đi&quot;) · sơ đồ</title>
+<style>
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: #f4f6f8; color: #1f2933; }
+  header { padding: 20px 28px 4px; }
+  header h1 { margin: 0 0 4px; font-size: 1.4rem; }
+  header p { margin: 0; color: #6b7280; font-size: .9rem; }
+  nav { padding: 8px 28px; display: flex; flex-wrap: wrap; gap: 6px; }
+  nav a { font-size: .8rem; background: #fff; border: 1px solid #d1d5db; border-radius: 999px; padding: 3px 10px; color: #1f2933; text-decoration: none; }
+  main { padding: 8px 28px 40px; display: grid; gap: 20px; }
+  .card { background: #fff; border-radius: 10px; box-shadow: 0 1px 3px rgba(0,0,0,.08); overflow: hidden; }
+  .card h2 { font-size: 1rem; margin: 0; padding: 12px 16px; border-bottom: 1px solid #eef0f3; display: flex; justify-content: space-between; align-items: center; }
+  .tools button { border: 1px solid #d1d5db; background: #fff; border-radius: 6px; width: 30px; height: 28px; cursor: pointer; font-size: .95rem; margin-left: 4px; }
+  .tools button:hover { background: #eef2f7; }
+  .stage { height: 520px; cursor: grab; }
+  .stage:active { cursor: grabbing; }
+  .stage svg { width: 100%; height: 100%; max-width: none !important; }
+  .card:fullscreen { display: flex; flex-direction: column; border-radius: 0; }
+  .card:fullscreen .stage { flex: 1; height: auto; }
+  .src { display: none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Chương 3 · Bản đồ và tìm đường (&quot;Lối Đi&quot;)</h1>
+  <p>Cuộn chuột để phóng to/thu nhỏ, kéo để di chuyển, ⛶ để xem toàn màn hình, ⟲ để về ban đầu. Sinh tự động từ README.md.</p>
+</header>
+<nav><a href="#d1">2. Các thành phần</a><a href="#d2">4. Cắt dữ liệu đường thành ô</a><a href="#d3">5. Tìm đường: A* trên thời gian</a><a href="#d4">7. Ảnh bản đồ và CDN</a><a href="#d5">8. Luồng GPS: từ xe tới tốc độ đoạn đường</a><a href="#d6">10. Theo dõi chuyến đi và đề xuất đường mới</a><a href="#d7">12. Dữ liệu được lưu ở đâu</a><a href="#d8">14. Kubernetes</a></nav>
+<main>
+<section class="card" id="d1">
+  <h2><span>2. Các thành phần</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart LR
+  U[Trình duyệt] --&gt; W[nginx web&lt;br/&gt;cổng vào + cache ảnh]
+  W --&gt;|/v1/route, /v1/eta| R1[router 1]
+  W --&gt; R2[router 2]
+  W --&gt;|/tiles, /traffic| T[tiles&lt;br/&gt;vẽ PNG]
+  W --&gt;|/api, /v1/locations| A[api FastAPI]
+  B[builder&lt;br/&gt;chạy một lần] --&gt;|52 file JSON| O[(objstore&lt;br/&gt;file ô dữ liệu)]
+  B --&gt;|tên phố, địa điểm| P[(PostgreSQL)]
+  R1 --&gt;|tải ô khi cần| O
+  R2 --&gt; O
+  T --&gt; O
+  A --&gt; P
+  A --&gt;|XADD gps| RD[(Redis)]
+  S[sim: 250 xe] --&gt;|lô GPS| A
+  S --&gt;|xin đường| R1
+  TR[traffic worker] --&gt;|XREADGROUP| RD
+  TR --&gt;|HSET traffic:ô| RD
+  TR --&gt;|tải ô một lần| O
+  R1 --&gt;|đọc tốc độ thật| RD
+  T --&gt;|đọc tốc độ thật| RD</pre>
+</section>
+<section class="card" id="d2">
+  <h2><span>4. Cắt dữ liệu đường thành ô</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart TB
+  subgraph Builder
+    G[Đồ thị đường&lt;br/&gt;2.665 nút] --&gt; C{Nút thuộc ô nào?&lt;br/&gt;floor lat/0.02, floor lng/0.02}
+    C --&gt; F1[1050_5290.json]
+    C --&gt; F2[1050_5291.json]
+    C --&gt; F3[... 52 file]
+    G --&gt; M[manifest.json]
+  end
+  F1 &amp; F2 &amp; F3 &amp; M --&gt; O[(objstore)]
+  O --&gt;|GET khi A* chạm tới| RT[router: LRU 40 ô]</pre>
+</section>
+<section class="card" id="d3">
+  <h2><span>5. Tìm đường: A* trên thời gian</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart TD
+  S[Nhận from, to] --&gt; SN[Bám vào nút gần nhất&lt;br/&gt;trong 3×3 ô]
+  SN --&gt;|xa hơn 1,5 km| E404[404 không có đường]
+  SN --&gt; PQ[Hàng đợi ưu tiên&lt;br/&gt;f = g giây + h ước lượng]
+  PQ --&gt; POP[Lấy nút có f nhỏ nhất]
+  POP --&gt;|là đích| OUT[Dựng đường, gom bước,&lt;br/&gt;tính lại thời gian nếu đường trống]
+  POP --&gt; NB[Duyệt các đoạn đi ra]
+  NB --&gt; TL{Ô của nút kế&lt;br/&gt;đã có trong LRU?}
+  TL --&gt;|chưa| DL[Tải từ objstore&lt;br/&gt;chung một lần tải]
+  TL --&gt;|có| SP[Tốc độ thật từ Redis&lt;br/&gt;cache 5 giây mỗi ô]
+  DL --&gt; SP
+  SP --&gt; PQ</pre>
+</section>
+<section class="card" id="d4">
+  <h2><span>7. Ảnh bản đồ và CDN</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">sequenceDiagram
+  participant B as Trình duyệt
+  participant N as nginx (CDN)
+  participant T as tiles (Go)
+  participant O as objstore
+  B-&gt;&gt;N: GET /tiles/14/13010/7213.png
+  N-&gt;&gt;N: Tra cache, MISS
+  N-&gt;&gt;T: chuyển tiếp
+  T-&gt;&gt;O: tải ô dữ liệu đường nếu chưa có
+  T--&gt;&gt;N: PNG, X-Render-Ms 44
+  N--&gt;&gt;B: PNG, X-Cache-Status MISS
+  B-&gt;&gt;N: cùng ô, người khác
+  N--&gt;&gt;B: PNG từ đĩa, X-Cache-Status HIT</pre>
+</section>
+<section class="card" id="d5">
+  <h2><span>8. Luồng GPS: từ xe tới tốc độ đoạn đường</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">sequenceDiagram
+  participant S as Xe (sim)
+  participant A as api
+  participant R as Redis stream gps
+  participant W as traffic worker
+  participant H as Redis traffic:ô
+  S-&gt;&gt;A: POST /v1/locations, 3 điểm
+  A-&gt;&gt;A: bỏ điểm cũ hơn 5 phút hoặc tương lai hơn 30 s
+  A-&gt;&gt;R: XADD gps MAXLEN 200000
+  A--&gt;&gt;S: 202 accepted
+  W-&gt;&gt;R: XREADGROUP traffic, 2000 mục
+  W-&gt;&gt;W: so với điểm trước của cùng xe, tính tốc độ
+  W-&gt;&gt;W: khớp vào đoạn gần nhất cùng hướng, trong 35 m
+  W-&gt;&gt;W: trung bình trượt EWMA hệ số 0,3
+  W-&gt;&gt;H: mỗi 2 s, HSET traffic:ô đoạn &quot;kmh,thời_điểm&quot;
+  W-&gt;&gt;R: XACK</pre>
+</section>
+<section class="card" id="d6">
+  <h2><span>10. Theo dõi chuyến đi và đề xuất đường mới</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">sequenceDiagram
+  participant B as Trình duyệt
+  participant R as router
+  participant H as Redis traffic
+  loop mỗi 10 giây
+    B-&gt;&gt;R: POST /v1/eta, danh sách đoạn đang đi
+    R-&gt;&gt;H: tốc độ thật các ô liên quan
+    R--&gt;&gt;B: thời gian còn lại
+    B-&gt;&gt;R: GET /v1/route?traffic=1
+    R--&gt;&gt;B: đường tốt nhất lúc này
+    B-&gt;&gt;B: nhanh hơn 60 s trở lên thì gợi ý đổi
+  end</pre>
+</section>
+<section class="card" id="d7">
+  <h2><span>12. Dữ liệu được lưu ở đâu</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">erDiagram
+  STREETS {
+    text name PK
+    text plain &quot;không dấu, chỉ mục trigram&quot;
+    text cls &quot;local, avenue, ring, bridge&quot;
+    float lat
+    float lng
+    int segments
+  }
+  PLACES {
+    int id PK
+    text name
+    text plain &quot;chỉ mục trigram&quot;
+    text kind
+    float lat
+    float lng
+  }</pre>
+</section>
+<section class="card" id="d8">
+  <h2><span>14. Kubernetes</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart TB
+  subgraph ns[namespace sd-v2-ch03]
+    WEB[web Deployment&lt;br/&gt;NodePort 30303] --&gt; RT[router Deployment&lt;br/&gt;HPA 2-12 theo CPU]
+    WEB --&gt; TI[tiles Deployment ×2]
+    WEB --&gt; API[api Deployment ×2]
+    subgraph OS[objstore Deployment ×2]
+      INIT[init: builder MODE=tiles] --&gt; ED[(emptyDir)]
+      ED --&gt; NG[nginx]
+    end
+    RT --&gt; NG
+    TI --&gt; NG
+    JOB[Job load-names&lt;br/&gt;builder MODE=db] --&gt; PG[(postgres StatefulSet)]
+    API --&gt; PG
+    API --&gt; RD[(redis)]
+    TRF[traffic ×1] --&gt; RD
+    SIM[sim ×1] --&gt; API
+  end</pre>
+</section>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/svg-pan-zoom@3.6.2/dist/svg-pan-zoom.min.js"></script>
+<script type="module">
+  import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+  mermaid.initialize({ startOnLoad: false, theme: "default", securityLevel: "strict" });
+  const cards = document.querySelectorAll(".card");
+  for (const [i, card] of cards.entries()) {
+    const stage = card.querySelector(".stage");
+    const code = card.querySelector(".src").textContent;
+    try {
+      const { svg } = await mermaid.render("d" + i, code);
+      stage.innerHTML = svg;
+      const el = stage.querySelector("svg");
+      el.removeAttribute("style");
+      const pz = svgPanZoom(el, { zoomEnabled: true, controlIconsEnabled: false, fit: true, center: true, minZoom: 0.2, maxZoom: 20, zoomScaleSensitivity: 0.3 });
+      const reset = () => { pz.resize(); pz.fit(); pz.center(); };
+      card.querySelector("[data-a=in]").onclick = () => pz.zoomIn();
+      card.querySelector("[data-a=out]").onclick = () => pz.zoomOut();
+      card.querySelector("[data-a=reset]").onclick = reset;
+      card.querySelector("[data-a=full]").onclick = async () => {
+        if (document.fullscreenElement) await document.exitFullscreen();
+        else await card.requestFullscreen();
+      };
+      card.addEventListener("fullscreenchange", () => setTimeout(reset, 50));
+      window.addEventListener("resize", () => pz.resize());
+    } catch (e) {
+      stage.textContent = "Không vẽ được sơ đồ: " + e.message;
+    }
+  }
+</script>
+</body>
+</html>

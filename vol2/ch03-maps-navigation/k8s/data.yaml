@@ -1,0 +1,128 @@
+apiVersion: v1
+kind: Secret
+metadata: { name: loidi, namespace: sd-v2-ch03 }
+stringData:
+  POSTGRES_USER: loidi
+  POSTGRES_PASSWORD: loidi
+  POSTGRES_DB: loidi
+  DATABASE_URL: postgresql://loidi:loidi@postgres:5432/loidi
+  REDIS_URL: redis://redis:6379/0
+  ROUTER_URL: http://router:8080
+  TILES_URL: http://objstore/routing
+  API_URL: http://api:8000
+---
+apiVersion: v1
+kind: Service
+metadata: { name: postgres, namespace: sd-v2-ch03 }
+spec:
+  selector: { app: postgres }
+  ports: [{ port: 5432 }]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: postgres, namespace: sd-v2-ch03 }
+spec:
+  serviceName: postgres
+  replicas: 1
+  selector: { matchLabels: { app: postgres } }
+  template:
+    metadata: { labels: { app: postgres } }
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:17-alpine
+          envFrom: [{ secretRef: { name: loidi } }]
+          env: [{ name: PGDATA, value: /var/lib/postgresql/data/pgdata }]
+          ports: [{ containerPort: 5432 }]
+          readinessProbe:
+            exec: { command: ["pg_isready", "-U", "loidi"] }
+            periodSeconds: 3
+          volumeMounts: [{ name: data, mountPath: /var/lib/postgresql/data }]
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: { requests: { storage: 2Gi } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: redis, namespace: sd-v2-ch03 }
+spec:
+  selector: { app: redis }
+  ports: [{ port: 6379 }]
+---
+# GPS stream, live speeds per segment and incidents. All of it can be rebuilt
+# from fresh GPS points within minutes, so no persistence.
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: redis, namespace: sd-v2-ch03 }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: redis } }
+  template:
+    metadata: { labels: { app: redis } }
+    spec:
+      containers:
+        - name: redis
+          image: redis:7-alpine
+          args: ["--save", "", "--appendonly", "no"]
+          ports: [{ containerPort: 6379 }]
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits: { memory: 512Mi }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: objstore, namespace: sd-v2-ch03 }
+spec:
+  selector: { app: objstore }
+  ports: [{ port: 80 }]
+---
+# Stand-in for S3/GCS. The builder runs as an init container and writes the
+# routing tiles into a shared emptyDir; nginx then serves them read-only.
+# The city is generated from a fixed seed, so every replica holds the same files.
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: objstore, namespace: sd-v2-ch03 }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: objstore } }
+  template:
+    metadata: { labels: { app: objstore } }
+    spec:
+      initContainers:
+        - name: build-tiles
+          image: sd-v2-ch03-builder:latest
+          imagePullPolicy: IfNotPresent
+          env:
+            - { name: MODE, value: tiles }
+            - { name: TILES_DIR, value: /data/routing }
+          volumeMounts: [{ name: routing, mountPath: /data/routing }]
+      containers:
+        - name: nginx
+          image: sd-v2-ch03-objstore:latest
+          imagePullPolicy: IfNotPresent
+          ports: [{ containerPort: 80 }]
+          readinessProbe:
+            httpGet: { path: /routing/manifest.json, port: 80 }
+            periodSeconds: 3
+          volumeMounts: [{ name: routing, mountPath: /data/routing, readOnly: true }]
+      volumes:
+        - name: routing
+          emptyDir: {}
+---
+# Loads street and place names into PostgreSQL for search. Safe to run again.
+apiVersion: batch/v1
+kind: Job
+metadata: { name: load-names, namespace: sd-v2-ch03 }
+spec:
+  backoffLimit: 20
+  template:
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: builder
+          image: sd-v2-ch03-builder:latest
+          imagePullPolicy: IfNotPresent
+          envFrom: [{ secretRef: { name: loidi } }]
+          env: [{ name: MODE, value: db }]
