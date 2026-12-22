@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chương 6 · Tổng hợp lượt click quảng cáo (&quot;Đếm Nhấp&quot;) · sơ đồ</title>
+<style>
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: #f4f6f8; color: #1f2933; }
+  header { padding: 20px 28px 4px; }
+  header h1 { margin: 0 0 4px; font-size: 1.4rem; }
+  header p { margin: 0; color: #6b7280; font-size: .9rem; }
+  nav { padding: 8px 28px; display: flex; flex-wrap: wrap; gap: 6px; }
+  nav a { font-size: .8rem; background: #fff; border: 1px solid #d1d5db; border-radius: 999px; padding: 3px 10px; color: #1f2933; text-decoration: none; }
+  main { padding: 8px 28px 40px; display: grid; gap: 20px; }
+  .card { background: #fff; border-radius: 10px; box-shadow: 0 1px 3px rgba(0,0,0,.08); overflow: hidden; }
+  .card h2 { font-size: 1rem; margin: 0; padding: 12px 16px; border-bottom: 1px solid #eef0f3; display: flex; justify-content: space-between; align-items: center; }
+  .tools button { border: 1px solid #d1d5db; background: #fff; border-radius: 6px; width: 30px; height: 28px; cursor: pointer; font-size: .95rem; margin-left: 4px; }
+  .tools button:hover { background: #eef2f7; }
+  .stage { height: 520px; cursor: grab; }
+  .stage:active { cursor: grabbing; }
+  .stage svg { width: 100%; height: 100%; max-width: none !important; }
+  .card:fullscreen { display: flex; flex-direction: column; border-radius: 0; }
+  .card:fullscreen .stage { flex: 1; height: auto; }
+  .src { display: none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Chương 6 · Tổng hợp lượt click quảng cáo (&quot;Đếm Nhấp&quot;)</h1>
+  <p>Cuộn chuột để phóng to/thu nhỏ, kéo để di chuyển, ⛶ để xem toàn màn hình, ⟲ để về ban đầu. Sinh tự động từ README.md.</p>
+</header>
+<nav><a href="#d1">2. Các thành phần</a><a href="#d2">4. Chia phân vùng theo quảng cáo</a><a href="#d3">5. Cửa sổ, watermark và &quot;cho phép muộn&quot;</a><a href="#d4">7. Checkpoint: ghi kết quả và vị trí đọc trong một giao dịch</a><a href="#d5">8. Chỉ một bộ ghi cho mỗi phân vùng</a><a href="#d6">9. Đối soát và tính lại theo lô</a><a href="#d7">giao diện ở NodePort 30306</a></nav>
+<main>
+<section class="card" id="d1">
+  <h2><span>2. Các thành phần</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart LR
+  gen[clickgen&lt;br/&gt;Go] --&gt;|POST /v1/clicks| ing[ingest ×2&lt;br/&gt;Go]
+  ing --&gt;|XADD clicks:0| s0[(Redis Stream&lt;br/&gt;clicks:0)]
+  ing --&gt;|XADD clicks:1| s1[(Redis Stream&lt;br/&gt;clicks:1)]
+  s0 --&gt; a0[aggregator-0&lt;br/&gt;Rust]
+  s1 --&gt; a1[aggregator-1&lt;br/&gt;Rust]
+  s0 --&gt; arc[archiver&lt;br/&gt;Python]
+  s1 --&gt; arc
+  a0 --&gt;|kết quả + checkpoint&lt;br/&gt;một giao dịch| pg[(PostgreSQL)]
+  a1 --&gt; pg
+  arc --&gt;|raw_clicks| pg
+  api[api&lt;br/&gt;FastAPI] --&gt; pg
+  web[web&lt;br/&gt;React + nginx] --&gt; api
+  web --&gt; ing</pre>
+</section>
+<section class="card" id="d2">
+  <h2><span>4. Chia phân vùng theo quảng cáo</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart TB
+  c1[&quot;click ad-01&quot;] --&gt; h{&quot;fnv32(ad_id) % 2&quot;}
+  c2[&quot;click ad-07&quot;] --&gt; h
+  c3[&quot;click ad-01 (gửi lại)&quot;] --&gt; h
+  h --&gt;|0| p0[&quot;clicks:0 → aggregator-0&quot;]
+  h --&gt;|1| p1[&quot;clicks:1 → aggregator-1&quot;]</pre>
+</section>
+<section class="card" id="d3">
+  <h2><span>5. Cửa sổ, watermark và &quot;cho phép muộn&quot;</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">stateDiagram-v2
+  [*] --&gt; Mo: click đầu tiên của phút
+  Mo --&gt; Mo: click mới (đếm, hoặc bỏ nếu trùng click_id)
+  Mo --&gt; Dong: watermark vượt cuối phút
+  Dong --&gt; [*]: ghi kết quả + checkpoint
+  Dong --&gt; Muon: click thuộc phút đã đóng tới nơi
+  Muon --&gt; [*]: không đếm, ghi vào late_clicks</pre>
+</section>
+<section class="card" id="d4">
+  <h2><span>7. Checkpoint: ghi kết quả và vị trí đọc trong một giao dịch</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">sequenceDiagram
+  participant R as Redis Stream
+  participant A as aggregator
+  participant P as PostgreSQL
+  loop mỗi lần đọc
+    A-&gt;&gt;R: XREAD COUNT 500 BLOCK 1000 (từ last_id)
+    R--&gt;&gt;A: lô click
+    A-&gt;&gt;A: cộng vào cửa sổ, đẩy watermark
+  end
+  Note over A: có phút đóng, hoặc đã 5 giây từ lần ghi trước
+  A-&gt;&gt;P: BEGIN
+  A-&gt;&gt;P: INSERT minute_ad_counts ... ON CONFLICT DO NOTHING
+  A-&gt;&gt;P: INSERT window_stats, late_clicks
+  A-&gt;&gt;P: UPSERT checkpoints (last_id, ảnh chụp các cửa sổ còn mở)
+  A-&gt;&gt;P: COMMIT</pre>
+</section>
+<section class="card" id="d5">
+  <h2><span>8. Chỉ một bộ ghi cho mỗi phân vùng</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">sequenceDiagram
+  participant A as aggregator-0 (cũ)
+  participant B as aggregator-0 (mới)
+  participant P as PostgreSQL
+  A-&gt;&gt;P: pg_try_advisory_lock(6200) → true
+  B-&gt;&gt;P: pg_try_advisory_lock(6200) → false
+  Note over B: chờ, thử lại
+  A--xP: sập, kết nối đóng, khoá nhả
+  B-&gt;&gt;P: pg_try_advisory_lock(6200) → true
+  B-&gt;&gt;P: đọc checkpoint (last_id + cửa sổ mở)
+  B-&gt;&gt;B: đọc tiếp từ last_id</pre>
+</section>
+<section class="card" id="d6">
+  <h2><span>9. Đối soát và tính lại theo lô</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart LR
+  raw[(raw_clicks)] --&gt; rec[Đối soát&lt;br/&gt;đếm click khác nhau mỗi phút]
+  agg[(minute_ad_counts&lt;br/&gt;source=stream)] --&gt; rec
+  late[(late_clicks)] --&gt; rec
+  rec --&gt;|lệch = số click muộn| ok[giải thích được]
+  rec --&gt;|lệch khác| bad[cần xem lại]
+  raw --&gt; calc[Tính lại bằng SQL&lt;br/&gt;DISTINCT ON click_id + luật bot]
+  calc --&gt; cmp[So với stream]
+  cmp --&gt;|Áp dụng| agg2[(minute_ad_counts&lt;br/&gt;source=recalc)]</pre>
+</section>
+<section class="card" id="d7">
+  <h2><span>giao diện ở NodePort 30306</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart TB
+  subgraph ns[namespace sd-v2-ch06]
+    web[web&lt;br/&gt;NodePort 30306] --&gt; api[api ×2]
+    web --&gt; ing[ingest ×2]
+    gen[clickgen] --&gt; ing
+    ing --&gt; redis[(redis)]
+    redis --&gt; a0[aggregator-0]
+    redis --&gt; a1[aggregator-1]
+    redis --&gt; arc[archiver]
+    a0 --&gt; pg[(postgres)]
+    a1 --&gt; pg
+    arc --&gt; pg
+    api --&gt; pg
+    api -.-&gt;|/stats, /crash qua DNS ổn định| a0
+    api -.-&gt; a1
+  end</pre>
+</section>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/svg-pan-zoom@3.6.2/dist/svg-pan-zoom.min.js"></script>
+<script type="module">
+  import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+  mermaid.initialize({ startOnLoad: false, theme: "default", securityLevel: "strict" });
+  const cards = document.querySelectorAll(".card");
+  for (const [i, card] of cards.entries()) {
+    const stage = card.querySelector(".stage");
+    const code = card.querySelector(".src").textContent;
+    try {
+      const { svg } = await mermaid.render("d" + i, code);
+      stage.innerHTML = svg;
+      const el = stage.querySelector("svg");
+      el.removeAttribute("style");
+      const pz = svgPanZoom(el, { zoomEnabled: true, controlIconsEnabled: false, fit: true, center: true, minZoom: 0.2, maxZoom: 20, zoomScaleSensitivity: 0.3 });
+      const reset = () => { pz.resize(); pz.fit(); pz.center(); };
+      card.querySelector("[data-a=in]").onclick = () => pz.zoomIn();
+      card.querySelector("[data-a=out]").onclick = () => pz.zoomOut();
+      card.querySelector("[data-a=reset]").onclick = reset;
+      card.querySelector("[data-a=full]").onclick = async () => {
+        if (document.fullscreenElement) await document.exitFullscreen();
+        else await card.requestFullscreen();
+      };
+      card.addEventListener("fullscreenchange", () => setTimeout(reset, 50));
+      window.addEventListener("resize", () => pz.resize());
+    } catch (e) {
+      stage.textContent = "Không vẽ được sơ đồ: " + e.message;
+    }
+  }
+</script>
+</body>
+</html>

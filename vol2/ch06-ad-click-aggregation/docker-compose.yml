@@ -1,0 +1,73 @@
+# Đếm Nhấp: clickgen -> ingest -> Redis Streams (2 partitions) -> one Rust
+# aggregator per partition -> PostgreSQL, plus a raw archiver, a query API
+# with reconciliation and recalculation, and a dashboard on http://localhost:3000
+name: sd-v2-ch06
+x-env: &env
+  DATABASE_URL: postgresql://ads:ads@postgres:5432/ads
+  REDIS_URL: redis://redis:6379/0
+  REDIS_ADDR: redis:6379
+  PARTITIONS: "2"
+x-deps: &deps
+  postgres: { condition: service_healthy }
+  redis: { condition: service_healthy }
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment: { POSTGRES_USER: ads, POSTGRES_PASSWORD: ads, POSTGRES_DB: ads }
+    volumes: [pg:/var/lib/postgresql/data]
+    healthcheck: { test: ["CMD", "pg_isready", "-U", "ads"], interval: 3s, retries: 20 }
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes: [redis:/data]
+    healthcheck: { test: ["CMD", "redis-cli", "ping"], interval: 3s, retries: 20 }
+
+  ingest:
+    build: ./ingest
+    restart: unless-stopped
+    environment: { <<: *env, LISTEN: ":8080" }
+    depends_on: *deps
+
+  aggregator-0:
+    build: ./aggregator
+    restart: unless-stopped   # the crash button relies on this to come back
+    environment: { <<: *env, PARTITION: "0", ALLOWED_LATENESS_S: "20", BOT_THRESHOLD: "30" }
+    depends_on: *deps
+  aggregator-1:
+    build: ./aggregator
+    restart: unless-stopped
+    environment: { <<: *env, PARTITION: "1", ALLOWED_LATENESS_S: "20", BOT_THRESHOLD: "30" }
+    depends_on: *deps
+
+  archiver:
+    build: ./api
+    command: ["python", "-m", "app.archiver"]
+    restart: unless-stopped
+    environment: *env
+    depends_on: *deps
+
+  api:
+    build: ./api
+    restart: unless-stopped
+    environment:
+      <<: *env
+      BOT_THRESHOLD: "30"
+      GEN_URL: http://clickgen:8090
+      INGEST_URL: http://ingest:8080
+      AGG_URLS: http://aggregator-0:9100,http://aggregator-1:9100
+    depends_on: *deps
+
+  clickgen:
+    build: ./clickgen
+    restart: unless-stopped
+    environment: { INGEST_URL: http://ingest:8080, RPS: "50", LISTEN: ":8090" }
+    depends_on: [ingest]
+
+  web:
+    build: ./web
+    ports: ["3000:80"]
+    depends_on: [api, ingest]
+
+volumes: { pg: {}, redis: {} }

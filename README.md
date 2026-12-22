@@ -55,7 +55,7 @@ python3 tools/build_diagrams_html.py vol1/<thư-mục-chương>/README.md
 | 3 | [Bản đồ và tìm đường: ô dữ liệu, A* có tính kẹt xe, luồng GPS](vol2/ch03-maps-navigation/) · Go router + máy vẽ ảnh bản đồ, Python FastAPI + worker giao thông + 250 xe mô phỏng, PostgreSQL pg_trgm, Redis stream, nginx làm CDN, React canvas, k8s HPA | ✅ Xong |
 | 4 | [Hàng đợi tin nhắn phân tán: log trên đĩa, 3 bản sao, ISR, chuyển leader, nhóm người đọc](vol2/ch04-message-queue/) · 3 broker Go (chỉ thư viện chuẩn), controller Python FastAPI + PostgreSQL, cửa hàng giả lập tính tiền idempotent, React, k8s StatefulSet + PDB | ✅ Xong |
 | 5 | [Giám sát số liệu và cảnh báo: kho chuỗi thời gian tự viết (nén, WAL, gộp theo phút), thu thập kéo chia phần, hàng đợi, luật cảnh báo](vol2/ch05-metrics-monitoring/) · TSDB và dàn dịch vụ giả lập Go (chỉ thư viện chuẩn), Python FastAPI + PostgreSQL, Redis Streams, React, k8s StatefulSet | ✅ Xong |
-| 6 | Ad click event aggregation | ⏳ |
+| 6 | [Tổng hợp lượt click quảng cáo: cửa sổ theo thời điểm sự kiện, watermark, lọc trùng và bot, checkpoint trong một giao dịch, đối soát và tính lại theo lô](vol2/ch06-ad-click-aggregation/) · Go (chỉ thư viện chuẩn) ingest và bộ sinh click, Rust bộ tổng hợp, Redis Streams, Python FastAPI + PostgreSQL, React, k8s StatefulSet | ✅ Xong |
 | 7 | Hotel reservation | ⏳ |
 | 8 | Distributed email service | ⏳ |
 | 9 | S3-like object storage | ⏳ |
