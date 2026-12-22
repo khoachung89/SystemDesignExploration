@@ -1,0 +1,139 @@
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: feed, namespace: sd-ch11 }
+data:
+  REDIS_URL: redis://redis:6379
+  SEED_BOTS: "20000"
+  WARM_BOTS: "5000"
+---
+apiVersion: v1
+kind: Service
+metadata: { name: api, namespace: sd-ch11 }
+spec:
+  selector: { app: api }
+  ports: [{ name: http, port: 8000, targetPort: http }]
+---
+# Stateless: any replica can serve any user, so it scales sideways.
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: api, namespace: sd-ch11 }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: api } }
+  template:
+    metadata: { labels: { app: api } }
+    spec:
+      containers:
+        - name: api
+          image: sd-ch11/feed:dev
+          imagePullPolicy: IfNotPresent
+          envFrom: [{ configMapRef: { name: feed } }]
+          env:
+            - name: DATABASE_URL
+              valueFrom: { secretKeyRef: { name: db, key: DATABASE_URL } }
+            - name: TOKEN_SECRET
+              valueFrom: { secretKeyRef: { name: db, key: TOKEN_SECRET } }
+            - name: INSTANCE
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
+          ports: [{ name: http, containerPort: 8000 }]
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 3
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits: { memory: 384Mi }
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: { name: api, namespace: sd-ch11 }
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: api }
+  minReplicas: 2
+  maxReplicas: 8
+  metrics:
+    - type: Resource
+      resource: { name: cpu, target: { type: Utilization, averageUtilization: 70 } }
+---
+# Fanout workers: same image, other command. A celebrity's post becomes many
+# chunk jobs in one Redis stream, so adding workers shortens the fanout.
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: fanout, namespace: sd-ch11 }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: fanout } }
+  template:
+    metadata: { labels: { app: fanout } }
+    spec:
+      terminationGracePeriodSeconds: 15
+      containers:
+        - name: fanout
+          image: sd-ch11/feed:dev
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "feed.worker"]
+          envFrom: [{ configMapRef: { name: feed } }]
+          env:
+            - { name: CONCURRENCY, value: "4" }
+            - name: DATABASE_URL
+              valueFrom: { secretKeyRef: { name: db, key: DATABASE_URL } }
+            - name: TOKEN_SECRET
+              valueFrom: { secretKeyRef: { name: db, key: TOKEN_SECRET } }
+            - name: WORKER_NAME
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits: { memory: 384Mi }
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: { name: fanout, namespace: sd-ch11 }
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: fanout }
+  minReplicas: 2
+  maxReplicas: 10
+  metrics:
+    - type: Resource
+      resource: { name: cpu, target: { type: Utilization, averageUtilization: 60 } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: web, namespace: sd-ch11 }
+spec:
+  selector: { app: web }
+  ports: [{ name: http, port: 80, targetPort: http }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: web, namespace: sd-ch11 }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: web } }
+  template:
+    metadata: { labels: { app: web } }
+    spec:
+      containers:
+        - name: web
+          image: sd-ch11/web:dev
+          imagePullPolicy: IfNotPresent
+          env:
+            # nginx's resolver ignores search domains, so give the full name
+            - { name: API_HOST, value: api.sd-ch11.svc.cluster.local }
+          ports: [{ name: http, containerPort: 80 }]
+          readinessProbe:
+            httpGet: { path: /, port: http }
+            periodSeconds: 5
+          resources:
+            requests: { cpu: 50m, memory: 32Mi }
+            limits: { memory: 64Mi }
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: { name: feed, namespace: sd-ch11 }
+spec:
+  rules:
+    - host: feed.localtest.me
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: { service: { name: web, port: { number: 80 } } }

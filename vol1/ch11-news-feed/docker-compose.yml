@@ -1,0 +1,70 @@
+# Chương 11: news feed.
+#   docker compose up --build -d          → UI ở http://localhost:3000
+#   docker compose up -d --scale fanout=4  → thêm worker fanout, job được chia đều
+name: sd-ch11-news-feed
+
+x-feed-env: &feed-env
+  REDIS_URL: redis://redis:6379
+  DATABASE_URL: postgresql://feed:feed@db:5432/feed
+  TOKEN_SECRET: change-me-in-real-life
+  SEED_BOTS: "20000"   # bot cùng theo dõi người nổi tiếng
+  WARM_BOTS: "5000"    # trong đó bao nhiêu bot có feed trong cache lúc khởi động
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: feed
+      POSTGRES_PASSWORD: feed
+      POSTGRES_DB: feed
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U feed"]
+      interval: 2s
+      retries: 30
+
+  redis:
+    image: redis:7-alpine
+    # cache feed là bộ nhớ đệm: hết chỗ thì bỏ key ít dùng, feed sẽ được dựng lại từ PostgreSQL
+    command: ["redis-server", "--maxmemory", "256mb", "--maxmemory-policy", "volatile-lru"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      retries: 30
+
+  api:
+    build: ./feedsvc
+    environment: *feed-env
+    deploy:
+      replicas: 2
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"]
+      interval: 3s
+      retries: 40
+    depends_on:
+      db: { condition: service_healthy }
+      redis: { condition: service_healthy }
+
+  fanout:
+    build: ./feedsvc
+    command: ["python", "-m", "feed.worker"]
+    environment:
+      <<: *feed-env
+      CONCURRENCY: "4"
+    deploy:
+      replicas: 2
+    stop_grace_period: 10s
+    depends_on:
+      db: { condition: service_healthy }
+      redis: { condition: service_healthy }
+
+  web:
+    build: ./web
+    environment:
+      API_HOST: api
+    ports: ["3000:80"]
+    depends_on:
+      api: { condition: service_healthy }
+
+volumes:
+  pgdata:

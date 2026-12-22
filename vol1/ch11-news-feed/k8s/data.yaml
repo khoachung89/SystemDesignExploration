@@ -1,0 +1,76 @@
+apiVersion: v1
+kind: Secret
+metadata: { name: db, namespace: sd-ch11 }
+stringData:
+  POSTGRES_USER: feed
+  POSTGRES_PASSWORD: feed
+  POSTGRES_DB: feed
+  DATABASE_URL: postgresql://feed:feed@postgres:5432/feed
+  TOKEN_SECRET: change-me-in-real-life
+---
+apiVersion: v1
+kind: Service
+metadata: { name: postgres, namespace: sd-ch11 }
+spec:
+  selector: { app: postgres }
+  ports: [{ port: 5432 }]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: postgres, namespace: sd-ch11 }
+spec:
+  serviceName: postgres
+  replicas: 1
+  selector: { matchLabels: { app: postgres } }
+  template:
+    metadata: { labels: { app: postgres } }
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:17-alpine
+          envFrom: [{ secretRef: { name: db } }]
+          env: [{ name: PGDATA, value: /var/lib/postgresql/data/pgdata }]
+          ports: [{ containerPort: 5432 }]
+          readinessProbe:
+            exec: { command: ["pg_isready", "-U", "feed"] }
+            periodSeconds: 3
+          volumeMounts: [{ name: data, mountPath: /var/lib/postgresql/data }]
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: { requests: { storage: 1Gi } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: redis, namespace: sd-ch11 }
+spec:
+  selector: { app: redis }
+  ports: [{ port: 6379 }]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: redis, namespace: sd-ch11 }
+spec:
+  serviceName: redis
+  replicas: 1
+  selector: { matchLabels: { app: redis } }
+  template:
+    metadata: { labels: { app: redis } }
+    spec:
+      containers:
+        - name: redis
+          image: redis:7-alpine
+          # The feeds are a cache: when memory is full, evict keys that have a TTL;
+          # an evicted feed is rebuilt from PostgreSQL on its next read.
+          args: ["redis-server", "--maxmemory", "200mb", "--maxmemory-policy", "volatile-lru"]
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { memory: 300Mi }
+          ports: [{ containerPort: 6379 }]
+          volumeMounts: [{ name: data, mountPath: /data }]
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: { requests: { storage: 1Gi } }

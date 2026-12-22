@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chương 11 · News feed · sơ đồ</title>
+<style>
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: #f4f6f8; color: #1f2933; }
+  header { padding: 20px 28px 4px; }
+  header h1 { margin: 0 0 4px; font-size: 1.4rem; }
+  header p { margin: 0; color: #6b7280; font-size: .9rem; }
+  nav { padding: 8px 28px; display: flex; flex-wrap: wrap; gap: 6px; }
+  nav a { font-size: .8rem; background: #fff; border: 1px solid #d1d5db; border-radius: 999px; padding: 3px 10px; color: #1f2933; text-decoration: none; }
+  main { padding: 8px 28px 40px; display: grid; gap: 20px; }
+  .card { background: #fff; border-radius: 10px; box-shadow: 0 1px 3px rgba(0,0,0,.08); overflow: hidden; }
+  .card h2 { font-size: 1rem; margin: 0; padding: 12px 16px; border-bottom: 1px solid #eef0f3; display: flex; justify-content: space-between; align-items: center; }
+  .tools button { border: 1px solid #d1d5db; background: #fff; border-radius: 6px; width: 30px; height: 28px; cursor: pointer; font-size: .95rem; margin-left: 4px; }
+  .tools button:hover { background: #eef2f7; }
+  .stage { height: 520px; cursor: grab; }
+  .stage:active { cursor: grabbing; }
+  .stage svg { width: 100%; height: 100%; max-width: none !important; }
+  .card:fullscreen { display: flex; flex-direction: column; border-radius: 0; }
+  .card:fullscreen .stage { flex: 1; height: auto; }
+  .src { display: none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Chương 11 · News feed</h1>
+  <p>Cuộn chuột để phóng to/thu nhỏ, kéo để di chuyển, ⛶ để xem toàn màn hình, ⟲ để về ban đầu. Sinh tự động từ README.md.</p>
+</header>
+<nav><a href="#d1">3. Kiến trúc</a><a href="#d2">4. Đăng một bài</a><a href="#d3">5. Đọc feed</a><a href="#d4">11. Mô hình dữ liệu</a><a href="#d5">12. Trên Kubernetes</a></nav>
+<main>
+<section class="card" id="d1">
+  <h2><span>3. Kiến trúc</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart LR
+  U[Trình duyệt&lt;br/&gt;React] --&gt; LB[nginx&lt;br/&gt;phục vụ UI + cân bằng tải]
+  LB --&gt; A1[Feed API #1&lt;br/&gt;FastAPI]
+  LB --&gt; A2[Feed API #2&lt;br/&gt;FastAPI]
+  A1 &amp; A2 --&gt;|bài, người dùng,&lt;br/&gt;quan hệ theo dõi| PG[(PostgreSQL&lt;br/&gt;nguồn sự thật)]
+  A1 &amp; A2 --&gt;|feed, cache bài,&lt;br/&gt;bộ đếm| R[(Redis&lt;br/&gt;cache + hàng đợi)]
+  A1 &amp; A2 --&gt;|XADD job fanout| Q[[Redis Stream&lt;br/&gt;fanout:jobs]]
+  Q --&gt; W1[Fanout worker #1]
+  Q --&gt; W2[Fanout worker #2]
+  W1 &amp; W2 --&gt;|ai theo dõi tác giả?| PG
+  W1 &amp; W2 --&gt;|thêm id bài vào feed| R</pre>
+</section>
+<section class="card" id="d2">
+  <h2><span>4. Đăng một bài</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">sequenceDiagram
+  autonumber
+  participant B as Bình
+  participant API as Feed API
+  participant PG as PostgreSQL
+  participant R as Redis
+  participant W as Fanout worker
+  B-&gt;&gt;API: POST /api/posts (token)
+  API-&gt;&gt;API: kiểm tra token, ≤ 5 bài / 10 giây
+  API-&gt;&gt;PG: INSERT posts → id 511
+  API-&gt;&gt;R: post:511 (cache nội dung), authored:2, feed:2
+  API-&gt;&gt;R: XADD fanout:jobs {post 511, author 2}
+  API--&gt;&gt;B: 201 {id: 511}  (không chờ fanout)
+  W-&gt;&gt;R: XREADGROUP
+  W-&gt;&gt;R: số người theo dõi của Bình? (fc:2)
+  alt người thường hoặc chế độ push
+    W-&gt;&gt;PG: danh sách người theo dõi, cắt thành job 1.000 người
+    W-&gt;&gt;R: mỗi người: nếu feed:&amp;lt;id&amp;gt; đang có thì ZADD 511
+  else người nổi tiếng (hybrid) hoặc chế độ pull
+    W-&gt;&gt;R: ghi log “bỏ qua”, người đọc sẽ tự kéo
+  end</pre>
+</section>
+<section class="card" id="d3">
+  <h2><span>5. Đọc feed</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart TB
+  S([GET /api/feed]) --&gt; F[Danh sách người mình theo dõi&lt;br/&gt;+ chính mình, kèm số người theo dõi]
+  F --&gt; SPLIT{Theo chế độ:&lt;br/&gt;ai được đẩy, ai phải kéo?}
+  SPLIT --&gt;|được đẩy| C{feed:&amp;lt;me&amp;gt;&lt;br/&gt;có trong cache?}
+  C --&gt;|có| Z[ZREVRANGEBYSCORE feed:&amp;lt;me&amp;gt;]
+  C --&gt;|không| RB[Dựng lại từ PostgreSQL&lt;br/&gt;rồi lưu vào cache]
+  RB --&gt; Z
+  SPLIT --&gt;|phải kéo| P[ZREVRANGEBYSCORE authored:&amp;lt;tác giả&amp;gt;&lt;br/&gt;cho từng người, trong 1 pipeline]
+  Z &amp; P --&gt; M[Trộn các danh sách đã sắp xếp,&lt;br/&gt;bỏ trùng, lấy 20 bài]
+  M --&gt; H[Lấy nội dung: post:&amp;lt;id&amp;gt; và user:&amp;lt;id&amp;gt;&lt;br/&gt;từ Redis, thiếu thì đọc PostgreSQL]
+  H --&gt; OUT([20 bài + con trỏ trang sau])</pre>
+</section>
+<section class="card" id="d4">
+  <h2><span>11. Mô hình dữ liệu</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">erDiagram
+  users ||--o{ posts : &quot;viết&quot;
+  users ||--o{ follows : &quot;theo dõi (follower)&quot;
+  users ||--o{ follows : &quot;được theo dõi (followee)&quot;
+  posts ||--o{ likes : &quot;được thích&quot;
+  users ||--o{ likes : &quot;thích&quot;
+  users { bigint id PK
+          text name
+          text handle UK
+          boolean is_bot }
+  follows { bigint follower PK
+            bigint followee PK
+            timestamptz created_at }
+  posts { bigserial id PK
+          bigint author_id FK
+          text body
+          int like_count
+          timestamptz created_at }
+  likes { bigint post_id PK
+          bigint user_id PK }</pre>
+</section>
+<section class="card" id="d5">
+  <h2><span>12. Trên Kubernetes</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart LR
+  ING[Ingress&lt;br/&gt;feed.localtest.me] --&gt; WEB[web ×2&lt;br/&gt;nginx]
+  WEB --&gt; SVC[Service api]
+  SVC --&gt; API[api ×2–8&lt;br/&gt;HPA theo CPU]
+  API --&gt; PG[(postgres&lt;br/&gt;StatefulSet)]
+  API --&gt; RD[(redis&lt;br/&gt;StatefulSet, maxmemory 200 MB)]
+  FO[fanout ×2–10&lt;br/&gt;HPA theo CPU] --&gt; RD
+  FO --&gt; PG</pre>
+</section>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/svg-pan-zoom@3.6.2/dist/svg-pan-zoom.min.js"></script>
+<script type="module">
+  import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+  mermaid.initialize({ startOnLoad: false, theme: "default", securityLevel: "strict" });
+  const cards = document.querySelectorAll(".card");
+  for (const [i, card] of cards.entries()) {
+    const stage = card.querySelector(".stage");
+    const code = card.querySelector(".src").textContent;
+    try {
+      const { svg } = await mermaid.render("d" + i, code);
+      stage.innerHTML = svg;
+      const el = stage.querySelector("svg");
+      el.removeAttribute("style");
+      const pz = svgPanZoom(el, { zoomEnabled: true, controlIconsEnabled: false, fit: true, center: true, minZoom: 0.2, maxZoom: 20, zoomScaleSensitivity: 0.3 });
+      const reset = () => { pz.resize(); pz.fit(); pz.center(); };
+      card.querySelector("[data-a=in]").onclick = () => pz.zoomIn();
+      card.querySelector("[data-a=out]").onclick = () => pz.zoomOut();
+      card.querySelector("[data-a=reset]").onclick = reset;
+      card.querySelector("[data-a=full]").onclick = async () => {
+        if (document.fullscreenElement) await document.exitFullscreen();
+        else await card.requestFullscreen();
+      };
+      card.addEventListener("fullscreenchange", () => setTimeout(reset, 50));
+      window.addEventListener("resize", () => pz.resize());
+    } catch (e) {
+      stage.textContent = "Không vẽ được sơ đồ: " + e.message;
+    }
+  }
+</script>
+</body>
+</html>
