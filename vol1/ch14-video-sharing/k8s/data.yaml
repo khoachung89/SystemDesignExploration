@@ -1,0 +1,114 @@
+apiVersion: v1
+kind: Secret
+metadata: { name: video, namespace: sd-ch14 }
+stringData:
+  POSTGRES_USER: video
+  POSTGRES_PASSWORD: video
+  POSTGRES_DB: video
+  DATABASE_URL: postgresql://video:video@postgres:5432/video
+  REDIS_URL: redis://redis:6379/0
+  SIGNING_SECRET: change-me-in-real-life
+---
+apiVersion: v1
+kind: Service
+metadata: { name: postgres, namespace: sd-ch14 }
+spec:
+  selector: { app: postgres }
+  ports: [{ port: 5432 }]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: postgres, namespace: sd-ch14 }
+spec:
+  serviceName: postgres
+  replicas: 1
+  selector: { matchLabels: { app: postgres } }
+  template:
+    metadata: { labels: { app: postgres } }
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:17-alpine
+          envFrom: [{ secretRef: { name: video } }]
+          env: [{ name: PGDATA, value: /var/lib/postgresql/data/pgdata }]
+          ports: [{ containerPort: 5432 }]
+          readinessProbe:
+            exec: { command: ["pg_isready", "-U", "video"] }
+            periodSeconds: 3
+          volumeMounts: [{ name: data, mountPath: /var/lib/postgresql/data }]
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: { requests: { storage: 1Gi } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: redis, namespace: sd-ch14 }
+spec:
+  selector: { app: redis }
+  ports: [{ port: 6379 }]
+---
+# Redis holds the task stream and view counts waiting to be written; the
+# truth (videos, task states, totals) lives in PostgreSQL.
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: redis, namespace: sd-ch14 }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: redis } }
+  template:
+    metadata: { labels: { app: redis } }
+    spec:
+      containers:
+        - name: redis
+          image: redis:7-alpine
+          args: ["redis-server", "--appendonly", "yes"]
+          ports: [{ containerPort: 6379 }]
+          resources:
+            requests: { cpu: 100m, memory: 64Mi }
+            limits: { memory: 256Mi }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: blobstore, namespace: sd-ch14 }
+spec:
+  selector: { app: blobstore }
+  ports: [{ port: 9000 }]
+---
+# The object store keeps files on a persistent volume. In a real cloud this
+# whole StatefulSet is replaced by S3, GCS or Azure Blob: same signed-link
+# idea, with replication and durability you don't run yourself.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: blobstore, namespace: sd-ch14 }
+spec:
+  serviceName: blobstore
+  replicas: 1
+  selector: { matchLabels: { app: blobstore } }
+  template:
+    metadata: { labels: { app: blobstore } }
+    spec:
+      securityContext: { fsGroup: 10001 }
+      containers:
+        - name: blobstore
+          image: sd-ch14-blobstore:latest
+          imagePullPolicy: IfNotPresent
+          env:
+            - { name: DATA_DIR, value: /data }
+            - { name: NOTIFY_URL, value: http://app.sd-ch14.svc.cluster.local:8000/internal/storage-events }
+            - name: SIGNING_SECRET
+              valueFrom: { secretKeyRef: { name: video, key: SIGNING_SECRET } }
+          ports: [{ containerPort: 9000 }]
+          readinessProbe:
+            httpGet: { path: /healthz, port: 9000 }
+            periodSeconds: 3
+          resources:
+            requests: { cpu: 100m, memory: 64Mi }
+            limits: { memory: 256Mi }
+          volumeMounts: [{ name: data, mountPath: /data }]
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: { requests: { storage: 10Gi } }

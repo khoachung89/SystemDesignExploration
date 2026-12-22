@@ -1,0 +1,65 @@
+# Chapter 14: video sharing. `docker compose up --build -d`, then open
+# http://localhost:3000. Two demo clips are made and processed on first start.
+name: sd-ch14
+
+x-app-env: &app-env
+  DATABASE_URL: postgresql://video:video@db:5432/video
+  REDIS_URL: redis://redis:6379/0
+  BLOB_URL: http://blobstore:9000
+  API_URL: http://app:8000
+  SIGNING_SECRET: change-me-in-real-life
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment: { POSTGRES_USER: video, POSTGRES_PASSWORD: video, POSTGRES_DB: video }
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U video"], interval: 2s, timeout: 3s, retries: 30 }
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    healthcheck: { test: ["CMD", "redis-cli", "ping"], interval: 2s, timeout: 3s, retries: 30 }
+
+  # Object storage: raw uploads (private) and processed renditions (public).
+  blobstore:
+    build: ./blobstore
+    environment:
+      SIGNING_SECRET: change-me-in-real-life
+      NOTIFY_URL: http://app:8000/internal/storage-events
+      DATA_DIR: /data
+    volumes: [blobs:/data]
+    healthcheck: { test: ["CMD", "wget", "-qO-", "http://localhost:9000/healthz"], interval: 2s, timeout: 3s, retries: 30 }
+
+  app:
+    build: ./app
+    environment: *app-env
+    depends_on:
+      db: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      blobstore: { condition: service_healthy }
+    healthcheck: { test: ["CMD", "curl", "-fs", "http://localhost:8000/healthz"], interval: 3s, timeout: 3s, retries: 30 }
+
+  # Transcoding is CPU-heavy: scale with `docker compose up -d --scale worker=4`.
+  worker:
+    build: ./app
+    command: ["python", "-m", "app.worker"]
+    environment:
+      <<: *app-env
+      WORKER_SLOTS: "2"
+    deploy: { replicas: 2 }
+    volumes: [work:/tmp/video-work]
+    depends_on:
+      app: { condition: service_healthy }
+
+  web:
+    build: ./web
+    ports: ["3000:80"]
+    depends_on:
+      app: { condition: service_healthy }
+      blobstore: { condition: service_healthy }
+
+volumes:
+  pgdata:
+  blobs:
+  work:

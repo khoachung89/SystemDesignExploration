@@ -1,0 +1,125 @@
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: video-settings, namespace: sd-ch14 }
+data:
+  BLOB_URL: http://blobstore.sd-ch14.svc.cluster.local:9000
+  API_URL: http://app.sd-ch14.svc.cluster.local:8000
+  MAX_UPLOAD_MB: "2048"
+  WORKER_SLOTS: "1"
+---
+apiVersion: v1
+kind: Service
+metadata: { name: app, namespace: sd-ch14 }
+spec:
+  selector: { app: app }
+  ports: [{ port: 8000 }]
+---
+# The API only signs links and moves metadata, so it needs little CPU.
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: app, namespace: sd-ch14 }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: app } }
+  template:
+    metadata: { labels: { app: app } }
+    spec:
+      containers:
+        - name: app
+          image: sd-ch14-app:latest
+          imagePullPolicy: IfNotPresent
+          envFrom: [{ secretRef: { name: video } }, { configMapRef: { name: video-settings } }]
+          ports: [{ containerPort: 8000 }]
+          readinessProbe:
+            httpGet: { path: /healthz, port: 8000 }
+            periodSeconds: 3
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits: { memory: 384Mi }
+---
+# Workers do the heavy lifting (ffmpeg). One slot per pod and a CPU request
+# of a full core, so the autoscaler adds pods as encoding backs up.
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: worker, namespace: sd-ch14 }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: worker } }
+  template:
+    metadata: { labels: { app: worker } }
+    spec:
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: worker
+          image: sd-ch14-app:latest
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "app.worker"]
+          envFrom: [{ secretRef: { name: video } }, { configMapRef: { name: video-settings } }]
+          resources:
+            requests: { cpu: "1", memory: 512Mi }
+            limits: { cpu: "2", memory: 1536Mi }
+          volumeMounts: [{ name: work, mountPath: /tmp/video-work }]
+      volumes:
+        - name: work
+          emptyDir: { sizeLimit: 10Gi }
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: { name: worker, namespace: sd-ch14 }
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: worker }
+  minReplicas: 2
+  maxReplicas: 10
+  metrics:
+    - type: Resource
+      resource: { name: cpu, target: { type: Utilization, averageUtilization: 70 } }
+  behavior:
+    scaleDown: { stabilizationWindowSeconds: 300 }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: web, namespace: sd-ch14 }
+spec:
+  selector: { app: web }
+  ports: [{ port: 80 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: web, namespace: sd-ch14 }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: web } }
+  template:
+    metadata: { labels: { app: web } }
+    spec:
+      containers:
+        - name: web
+          image: sd-ch14-web:latest
+          imagePullPolicy: IfNotPresent
+          env:
+            - { name: APP_HOST, value: app.sd-ch14.svc.cluster.local }
+            - { name: BLOB_HOST, value: blobstore.sd-ch14.svc.cluster.local }
+          ports: [{ containerPort: 80 }]
+          readinessProbe:
+            httpGet: { path: /, port: 80 }
+            periodSeconds: 3
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { memory: 256Mi }
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: web
+  namespace: sd-ch14
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: 20m
+    nginx.ingress.kubernetes.io/proxy-request-buffering: "off"
+spec:
+  rules:
+    - host: video.localtest.me
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: { service: { name: web, port: { number: 80 } } }

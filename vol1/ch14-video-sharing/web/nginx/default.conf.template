@@ -1,0 +1,72 @@
+# One nginx plays three roles here:
+#   /            the React app
+#   /api/        the Python API (metadata, upload sessions, views)
+#   /storage/    the object store, for uploads with signed links
+#   /cdn/        an edge cache in front of the object store's public bucket.
+#                In production this is a CDN (CloudFront, Cloudflare, ...):
+#                segments are cached near viewers so the origin is hit once.
+# /internal/ on the API is for the object store only and is not exposed.
+
+proxy_cache_path /var/cache/nginx/cdn levels=1:2 keys_zone=cdn:20m max_size=2g inactive=7d use_temp_path=off;
+
+# Segments never change (a new upload gets a new video id), so cache them for
+# a year. Playlists are tiny; keep them short so a re-encode shows up soon.
+map $uri $cdn_cache_control {
+    ~\.ts$     "public, max-age=31536000, immutable";
+    ~\.m3u8$   "public, max-age=60";
+    ~\.jpg$    "public, max-age=86400";
+    default    "public, max-age=300";
+}
+
+upstream app {
+    zone app 64k;
+    server ${APP_HOST}:8000 resolve;
+}
+upstream blob {
+    zone blob 64k;
+    server ${BLOB_HOST}:9000 resolve;
+}
+
+server {
+    listen 80;
+    resolver ${NGINX_LOCAL_RESOLVERS} valid=5s ipv6=off;
+    root /usr/share/nginx/html;
+
+    location / {
+        try_files $uri /index.html;
+    }
+
+    location /api/ {
+        proxy_pass http://app;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_read_timeout 30s;
+    }
+
+    location /storage/ {
+        # Parts go straight through to the store without being buffered here.
+        client_max_body_size 20m;
+        proxy_request_buffering off;
+        proxy_pass http://blob/;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_read_timeout 120s;
+    }
+
+    location /cdn/ {
+        proxy_pass http://blob/b/processed/;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_cache cdn;
+        proxy_cache_key $uri;
+        proxy_cache_valid 200 206 7d;
+        proxy_cache_valid 404 5s;
+        proxy_cache_lock on;            # 1000 viewers asking at once = 1 origin request
+        proxy_cache_use_stale error timeout updating;
+        proxy_ignore_headers Cache-Control Expires;
+        proxy_hide_header Cache-Control;
+        add_header Cache-Control $cdn_cache_control always;
+        add_header X-Cache-Status $upstream_cache_status always;
+        add_header Access-Control-Allow-Origin * always;
+    }
+}
