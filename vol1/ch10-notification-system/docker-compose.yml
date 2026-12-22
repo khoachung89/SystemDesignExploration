@@ -1,0 +1,70 @@
+# Chương 10: hệ thống thông báo.
+#   docker compose up --build -d     → UI ở http://localhost:3000
+#   docker compose up -d --scale worker=4   → thêm worker, Redis Streams tự chia việc
+name: sd-ch10-notify
+
+x-env: &env
+  DATABASE_URL: postgres://notify:notify@db:5432/notify
+  REDIS_URL: redis://redis:6379
+  PROVIDERS_URL: http://providers:8090
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: notify
+      POSTGRES_PASSWORD: notify
+      POSTGRES_DB: notify
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U notify"]
+      interval: 2s
+      retries: 30
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]   # queued messages survive a restart
+    volumes: [redisdata:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      retries: 30
+
+  # Three pretend outside services (push gateway, SMS gateway, email service).
+  providers:
+    build: ./providers
+    environment:
+      LISTEN: ":8090"
+      CALLBACK_URL: http://api:8080/api/callbacks
+    ports: ["8090:8090"]
+
+  api:
+    build: ./api
+    environment:
+      <<: *env
+      ROLE: api
+    ports: ["8080:8080"]
+    depends_on:
+      db: { condition: service_healthy }
+      redis: { condition: service_healthy }
+
+  worker:
+    build: ./api
+    environment:
+      <<: *env
+      ROLE: worker
+      CONCURRENCY: "4"
+    deploy:
+      replicas: 2
+    stop_grace_period: 10s
+    depends_on:
+      api: { condition: service_started }   # the API creates the tables and sample users
+
+  web:
+    build: ./web
+    ports: ["3000:80"]
+    depends_on: [api]
+
+volumes:
+  pgdata:
+  redisdata:

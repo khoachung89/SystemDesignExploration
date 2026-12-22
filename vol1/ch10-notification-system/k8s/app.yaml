@@ -1,0 +1,204 @@
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: notify, namespace: sd-ch10 }
+data:
+  REDIS_URL: redis://redis:6379
+  PROVIDERS_URL: http://providers:8090
+---
+apiVersion: v1
+kind: Service
+metadata: { name: providers, namespace: sd-ch10 }
+spec:
+  selector: { app: providers }
+  ports: [{ name: http, port: 8090, targetPort: http }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: providers, namespace: sd-ch10 }
+spec:
+  # One replica: its fault settings and inboxes live in memory.
+  replicas: 1
+  selector: { matchLabels: { app: providers } }
+  template:
+    metadata: { labels: { app: providers } }
+    spec:
+      containers:
+        - name: providers
+          image: sd-ch10/providers:dev
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: CALLBACK_URL
+              value: http://api:8080/api/callbacks
+          ports: [{ name: http, containerPort: 8090 }]
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 3
+          resources:
+            requests: { cpu: 50m, memory: 32Mi }
+            limits: { memory: 64Mi }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: api, namespace: sd-ch10 }
+spec:
+  selector: { app: api }
+  ports: [{ name: http, port: 8080, targetPort: http }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: api, namespace: sd-ch10 }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: api } }
+  template:
+    metadata: { labels: { app: api } }
+    spec:
+      containers:
+        - name: api
+          image: sd-ch10/app:dev
+          imagePullPolicy: IfNotPresent
+          envFrom: [{ configMapRef: { name: notify } }]
+          env:
+            - { name: ROLE, value: api }
+            - name: DATABASE_URL
+              valueFrom: { secretKeyRef: { name: db, key: DATABASE_URL } }
+          ports: [{ name: http, containerPort: 8080 }]
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 3
+          resources:
+            requests: { cpu: 100m, memory: 96Mi }
+            limits: { memory: 256Mi }
+---
+# One Deployment per channel: SMS can be scaled (or paused) without touching push or email.
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: worker-push, namespace: sd-ch10 }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: worker, channel: push } }
+  template:
+    metadata: { labels: { app: worker, channel: push } }
+    spec:
+      terminationGracePeriodSeconds: 15
+      containers:
+        - name: worker
+          image: sd-ch10/app:dev
+          imagePullPolicy: IfNotPresent
+          envFrom: [{ configMapRef: { name: notify } }]
+          env:
+            - { name: ROLE, value: worker }
+            - { name: CHANNELS, value: push }
+            - { name: CONCURRENCY, value: "8" }
+            - name: DATABASE_URL
+              valueFrom: { secretKeyRef: { name: db, key: DATABASE_URL } }
+            - name: NODE_NAME
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
+          resources:
+            requests: { cpu: 100m, memory: 96Mi }
+            limits: { memory: 256Mi }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: worker-sms, namespace: sd-ch10 }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: worker, channel: sms } }
+  template:
+    metadata: { labels: { app: worker, channel: sms } }
+    spec:
+      terminationGracePeriodSeconds: 15
+      containers:
+        - name: worker
+          image: sd-ch10/app:dev
+          imagePullPolicy: IfNotPresent
+          envFrom: [{ configMapRef: { name: notify } }]
+          env:
+            - { name: ROLE, value: worker }
+            - { name: CHANNELS, value: sms }
+            - { name: CONCURRENCY, value: "4" }
+            - name: DATABASE_URL
+              valueFrom: { secretKeyRef: { name: db, key: DATABASE_URL } }
+            - name: NODE_NAME
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
+          resources:
+            requests: { cpu: 50m, memory: 96Mi }
+            limits: { memory: 256Mi }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: worker-email, namespace: sd-ch10 }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: worker, channel: email } }
+  template:
+    metadata: { labels: { app: worker, channel: email } }
+    spec:
+      terminationGracePeriodSeconds: 15
+      containers:
+        - name: worker
+          image: sd-ch10/app:dev
+          imagePullPolicy: IfNotPresent
+          envFrom: [{ configMapRef: { name: notify } }]
+          env:
+            - { name: ROLE, value: worker }
+            - { name: CHANNELS, value: email }
+            - { name: CONCURRENCY, value: "4" }
+            - name: DATABASE_URL
+              valueFrom: { secretKeyRef: { name: db, key: DATABASE_URL } }
+            - name: NODE_NAME
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
+          resources:
+            requests: { cpu: 50m, memory: 96Mi }
+            limits: { memory: 256Mi }
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: { name: worker-push, namespace: sd-ch10 }
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: worker-push }
+  minReplicas: 2
+  maxReplicas: 10
+  metrics:
+    - type: Resource
+      resource: { name: cpu, target: { type: Utilization, averageUtilization: 70 } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: web, namespace: sd-ch10 }
+spec:
+  selector: { app: web }
+  ports: [{ name: http, port: 80, targetPort: http }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: web, namespace: sd-ch10 }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: web } }
+  template:
+    metadata: { labels: { app: web } }
+    spec:
+      containers:
+        - name: web
+          image: sd-ch10/web:dev
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: API_HOST
+              value: api.sd-ch10.svc.cluster.local
+          ports: [{ name: http, containerPort: 80 }]
+          resources:
+            requests: { cpu: 20m, memory: 16Mi }
+            limits: { memory: 64Mi }
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: { name: web, namespace: sd-ch10 }
+spec:
+  rules:
+    - host: notify.localtest.me
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: { service: { name: web, port: { name: http } } }

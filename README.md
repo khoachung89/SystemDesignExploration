@@ -38,7 +38,7 @@ python3 tools/build_diagrams_html.py vol1/<thư-mục-chương>/README.md
 | 7 | [Sinh ID duy nhất phân tán](vol1/ch07-unique-id-generator/) | Rust/axum · Snowflake (thuê worker ID qua Postgres, xử lý đồng hồ lùi), segment bộ đệm kép, ticket, UUID v4/v7 · PostgreSQL · React · nginx · K8s (Deployment, HPA) | ✅ Xong |
 | 8 | [Rút gọn URL](vol1/ch08-url-shortener/) | Node.js/TS Fastify · counter + base62 có xáo trộn, băm có xử lý va chạm · Redis (cache, negative cache, stream lượt bấm) · worker Python · nginx edge cache (301 vs 302) · Next.js 16 · PostgreSQL · K8s (HPA, 2 ingress) | ✅ Xong |
 | 9 | [Web crawler](vol1/ch09-web-crawler/) | Python asyncio crawler × N · frontier theo host trong Redis (Lua, hạn thuê) · Bloom filter · robots.txt + Crawl-delay · chuẩn hoá URL · chống trùng nội dung · bẫy crawler · internet giả bằng Go · FastAPI · React · PostgreSQL · K8s (HPA) | ✅ Xong |
-| 10 | Hệ thống thông báo | | ⏳ |
+| 10 | [Hệ thống thông báo](vol1/ch10-notification-system/) | Node.js/TS Fastify (API + worker cùng image) · Redis Streams theo kênh, hẹn giờ và thử lại bằng ZSET + Lua, hàng đợi lỗi · chống trùng hai đầu (idempotency key) · giới hạn tần suất và tự giới hạn tốc độ · nhà cung cấp giả bằng Go · React · PostgreSQL · K8s (worker tách theo kênh, HPA) | ✅ Xong |
 | 11 | News feed | | ⏳ |
 | 12 | Chat | | ⏳ |
 | 13 | Gợi ý tìm kiếm (autocomplete) | | ⏳ |

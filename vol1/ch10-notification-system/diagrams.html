@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chương 10 · Hệ thống thông báo · sơ đồ</title>
+<style>
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: #f4f6f8; color: #1f2933; }
+  header { padding: 20px 28px 4px; }
+  header h1 { margin: 0 0 4px; font-size: 1.4rem; }
+  header p { margin: 0; color: #6b7280; font-size: .9rem; }
+  nav { padding: 8px 28px; display: flex; flex-wrap: wrap; gap: 6px; }
+  nav a { font-size: .8rem; background: #fff; border: 1px solid #d1d5db; border-radius: 999px; padding: 3px 10px; color: #1f2933; text-decoration: none; }
+  main { padding: 8px 28px 40px; display: grid; gap: 20px; }
+  .card { background: #fff; border-radius: 10px; box-shadow: 0 1px 3px rgba(0,0,0,.08); overflow: hidden; }
+  .card h2 { font-size: 1rem; margin: 0; padding: 12px 16px; border-bottom: 1px solid #eef0f3; display: flex; justify-content: space-between; align-items: center; }
+  .tools button { border: 1px solid #d1d5db; background: #fff; border-radius: 6px; width: 30px; height: 28px; cursor: pointer; font-size: .95rem; margin-left: 4px; }
+  .tools button:hover { background: #eef2f7; }
+  .stage { height: 520px; cursor: grab; }
+  .stage:active { cursor: grabbing; }
+  .stage svg { width: 100%; height: 100%; max-width: none !important; }
+  .card:fullscreen { display: flex; flex-direction: column; border-radius: 0; }
+  .card:fullscreen .stage { flex: 1; height: auto; }
+  .src { display: none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Chương 10 · Hệ thống thông báo</h1>
+  <p>Cuộn chuột để phóng to/thu nhỏ, kéo để di chuyển, ⛶ để xem toàn màn hình, ⟲ để về ban đầu. Sinh tự động từ README.md.</p>
+</header>
+<nav><a href="#d1">3. Kiến trúc</a><a href="#d2">4. Một yêu cầu đi qua những bước nào</a><a href="#d3">5. Hàng đợi bằng Redis Streams</a><a href="#d4">6. Thử lại, giới hạn tốc độ và hàng đợi lỗi</a><a href="#d5">7. Không gửi hai lần</a><a href="#d6">10. Mô hình dữ liệu</a><a href="#d7">11. Trên Kubernetes</a></nav>
+<main>
+<section class="card" id="d1">
+  <h2><span>3. Kiến trúc</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart LR
+    SVC[&quot;Dịch vụ khác&lt;br/&gt;(đơn hàng, đăng nhập...)&quot;] --&gt;|POST /api/notify| API
+    UI[&quot;Web UI&lt;br/&gt;React + nginx :3000&quot;] --&gt;|/api| API[&quot;Notification API&lt;br/&gt;Node.js/TS Fastify&quot;]
+    API --&gt; PG[(&quot;PostgreSQL&lt;br/&gt;users · devices · preferences&lt;br/&gt;notifications · events&quot;)]
+    API --&gt;|XADD| RS[(&quot;Redis&lt;br/&gt;Streams nq:push · nq:sms · nq:email&lt;br/&gt;nq:delayed · dlq:* · giới hạn&quot;)]
+    RS --&gt;|XREADGROUP| W1[&quot;worker-1&quot;]
+    RS --&gt;|XREADGROUP| W2[&quot;worker-2&quot;]
+    W1 &amp; W2 --&gt; PG
+    W1 &amp; W2 --&gt;|HTTPS + Idempotency-Key| PR[&quot;Nhà cung cấp giả (Go)&lt;br/&gt;/push · /sms · /email&quot;]
+    PR -.-&gt;|báo đã tới máy| API</pre>
+</section>
+<section class="card" id="d2">
+  <h2><span>4. Một yêu cầu đi qua những bước nào</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart TD
+    R[&quot;POST /api/notify&lt;br/&gt;event, user_ids, data, idempotency_key, send_in_s&quot;] --&gt; V{&quot;Sự kiện có thật?&lt;br/&gt;đủ biến cho mẫu?&quot;}
+    V --&gt;|không| E400[&quot;400&quot;]
+    V --&gt; L[&quot;Với mỗi người × mỗi kênh&quot;]
+    L --&gt; P{&quot;Người dùng tắt loại này?&lt;br/&gt;(bảo mật thì bỏ qua bước này)&quot;}
+    P --&gt;|tắt| S1[&quot;skipped_optout&quot;]
+    P --&gt; C{&quot;Có địa chỉ?&lt;br/&gt;token / số điện thoại / email&quot;}
+    C --&gt;|không| S2[&quot;skipped_no_contact&quot;]
+    C --&gt; F{&quot;Còn trong giới hạn/giờ?&quot;}
+    F --&gt;|hết| S3[&quot;rate_limited&quot;]
+    F --&gt; T[&quot;Dựng nội dung từ mẫu&lt;br/&gt;theo ngôn ngữ người dùng&quot;]
+    T --&gt; I{&quot;INSERT ... ON CONFLICT&lt;br/&gt;(khoá, user, kênh, địa chỉ)&quot;}
+    I --&gt;|đã có| S4[&quot;duplicate&quot;]
+    I --&gt;|mới, gửi ngay| Q[&quot;queued → XADD nq:kênh&quot;]
+    I --&gt;|mới, hẹn giờ| D[&quot;scheduled → ZADD nq:delayed&quot;]</pre>
+</section>
+<section class="card" id="d3">
+  <h2><span>5. Hàng đợi bằng Redis Streams</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">sequenceDiagram
+    participant A as API
+    participant S as Redis nq:push
+    participant W as worker
+    participant P as nhà cung cấp push
+    participant DB as Postgres
+    A-&gt;&gt;DB: INSERT notification (queued)
+    A-&gt;&gt;S: XADD id=42
+    W-&gt;&gt;S: XREADGROUP senders (chờ tối đa 1 s)
+    S--&gt;&gt;W: entry 1700…-0, id=42
+    W-&gt;&gt;DB: UPDATE status=sending WHERE status IN (queued, retrying)
+    W-&gt;&gt;P: POST /push/send, Idempotency-Key: n-42
+    P--&gt;&gt;W: 202 {id: push-000017}
+    W-&gt;&gt;DB: status=sent, provider_id=push-000017
+    W-&gt;&gt;S: XACK + XDEL
+    P--&gt;&gt;A: POST /api/callbacks (đã tới máy)
+    A-&gt;&gt;DB: status=delivered</pre>
+</section>
+<section class="card" id="d4">
+  <h2><span>6. Thử lại, giới hạn tốc độ và hàng đợi lỗi</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">stateDiagram-v2
+    [*] --&gt; queued
+    [*] --&gt; scheduled: send_in_s &gt; 0
+    scheduled --&gt; queued: tới giờ
+    queued --&gt; sending
+    sending --&gt; sent: 2xx
+    sending --&gt; retrying: 5xx · timeout · 429
+    retrying --&gt; sending: hết thời gian chờ
+    sending --&gt; failed: 4xx · 410
+    sending --&gt; dead: lần thứ 5 vẫn lỗi
+    dead --&gt; queued: gửi lại từ hàng đợi lỗi
+    sent --&gt; delivered: nhà cung cấp báo
+    delivered --&gt; opened: người dùng mở
+    sent --&gt; opened</pre>
+</section>
+<section class="card" id="d5">
+  <h2><span>7. Không gửi hai lần</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart LR
+    subgraph Vào[&quot;Đầu vào&quot;]
+        K[&quot;idempotency_key từ dịch vụ gọi&quot;] --&gt; U[&quot;unique index&lt;br/&gt;(khoá, user, kênh, địa chỉ)&quot;]
+    end
+    subgraph Giữa[&quot;Trong hệ thống&quot;]
+        S[&quot;UPDATE ... WHERE status IN (chờ)&quot;] --&gt; X[&quot;XACK sau khi xong&quot;]
+    end
+    subgraph Ra[&quot;Đầu ra&quot;]
+        H[&quot;Idempotency-Key: n-&amp;lt;id&amp;gt;&lt;br/&gt;gửi tới nhà cung cấp&quot;] --&gt; D[&quot;nhà cung cấp nhớ khoá,&lt;br/&gt;lần sau trả lại kết quả cũ&quot;]
+    end
+    Vào --&gt; Giữa --&gt; Ra</pre>
+</section>
+<section class="card" id="d6">
+  <h2><span>10. Mô hình dữ liệu</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">erDiagram
+    users ||--o{ devices : &quot;có&quot;
+    users ||--o{ preferences : &quot;tắt/bật&quot;
+    users ||--o{ notifications : &quot;nhận&quot;
+    notifications ||--o{ notification_events : &quot;dòng thời gian&quot;
+    users { int id PK
+        text name
+        text email
+        text phone
+        text locale }
+    devices { int id PK
+        int user_id FK
+        text platform
+        text token UK
+        bool active }
+    preferences { int user_id PK
+        text channel PK
+        text category PK
+        bool enabled }
+    notifications { bigint id PK
+        text request_id
+        text idempotency_key
+        int user_id FK
+        text channel
+        text category
+        text event
+        text recipient
+        text title
+        text body
+        text status
+        int attempts
+        text provider_id
+        timestamptz send_at
+        timestamptz sent_at
+        timestamptz delivered_at
+        timestamptz opened_at }
+    notification_events { bigint id PK
+        bigint notification_id FK
+        timestamptz at
+        text status
+        text detail }</pre>
+</section>
+<section class="card" id="d7">
+  <h2><span>11. Trên Kubernetes</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart TB
+    subgraph NS[&quot;namespace sd-ch10&quot;]
+        ING[&quot;Ingress notify.localtest.me&quot;] --&gt; WEB[&quot;web&quot;]
+        WEB --&gt; API[&quot;api × 2&quot;]
+        API --&gt; R[(&quot;redis&quot;)]
+        API --&gt; P[(&quot;postgres&quot;)]
+        WP[&quot;worker-push × 2–10 (HPA)&quot;] --&gt; R
+        WS[&quot;worker-sms × 1&quot;] --&gt; R
+        WE[&quot;worker-email × 1&quot;] --&gt; R
+        WP &amp; WS &amp; WE --&gt; PR[&quot;providers&quot;]
+        WP &amp; WS &amp; WE --&gt; P
+    end</pre>
+</section>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/svg-pan-zoom@3.6.2/dist/svg-pan-zoom.min.js"></script>
+<script type="module">
+  import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+  mermaid.initialize({ startOnLoad: false, theme: "default", securityLevel: "strict" });
+  const cards = document.querySelectorAll(".card");
+  for (const [i, card] of cards.entries()) {
+    const stage = card.querySelector(".stage");
+    const code = card.querySelector(".src").textContent;
+    try {
+      const { svg } = await mermaid.render("d" + i, code);
+      stage.innerHTML = svg;
+      const el = stage.querySelector("svg");
+      el.removeAttribute("style");
+      const pz = svgPanZoom(el, { zoomEnabled: true, controlIconsEnabled: false, fit: true, center: true, minZoom: 0.2, maxZoom: 20, zoomScaleSensitivity: 0.3 });
+      const reset = () => { pz.resize(); pz.fit(); pz.center(); };
+      card.querySelector("[data-a=in]").onclick = () => pz.zoomIn();
+      card.querySelector("[data-a=out]").onclick = () => pz.zoomOut();
+      card.querySelector("[data-a=reset]").onclick = reset;
+      card.querySelector("[data-a=full]").onclick = async () => {
+        if (document.fullscreenElement) await document.exitFullscreen();
+        else await card.requestFullscreen();
+      };
+      card.addEventListener("fullscreenchange", () => setTimeout(reset, 50));
+      window.addEventListener("resize", () => pz.resize());
+    } catch (e) {
+      stage.textContent = "Không vẽ được sơ đồ: " + e.message;
+    }
+  }
+</script>
+</body>
+</html>
