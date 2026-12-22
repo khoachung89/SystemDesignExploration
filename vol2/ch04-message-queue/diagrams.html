@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chương 4 · Hàng đợi tin nhắn phân tán (&quot;Mạch Tin&quot;) · sơ đồ</title>
+<style>
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: #f4f6f8; color: #1f2933; }
+  header { padding: 20px 28px 4px; }
+  header h1 { margin: 0 0 4px; font-size: 1.4rem; }
+  header p { margin: 0; color: #6b7280; font-size: .9rem; }
+  nav { padding: 8px 28px; display: flex; flex-wrap: wrap; gap: 6px; }
+  nav a { font-size: .8rem; background: #fff; border: 1px solid #d1d5db; border-radius: 999px; padding: 3px 10px; color: #1f2933; text-decoration: none; }
+  main { padding: 8px 28px 40px; display: grid; gap: 20px; }
+  .card { background: #fff; border-radius: 10px; box-shadow: 0 1px 3px rgba(0,0,0,.08); overflow: hidden; }
+  .card h2 { font-size: 1rem; margin: 0; padding: 12px 16px; border-bottom: 1px solid #eef0f3; display: flex; justify-content: space-between; align-items: center; }
+  .tools button { border: 1px solid #d1d5db; background: #fff; border-radius: 6px; width: 30px; height: 28px; cursor: pointer; font-size: .95rem; margin-left: 4px; }
+  .tools button:hover { background: #eef2f7; }
+  .stage { height: 520px; cursor: grab; }
+  .stage:active { cursor: grabbing; }
+  .stage svg { width: 100%; height: 100%; max-width: none !important; }
+  .card:fullscreen { display: flex; flex-direction: column; border-radius: 0; }
+  .card:fullscreen .stage { flex: 1; height: auto; }
+  .src { display: none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Chương 4 · Hàng đợi tin nhắn phân tán (&quot;Mạch Tin&quot;)</h1>
+  <p>Cuộn chuột để phóng to/thu nhỏ, kéo để di chuyển, ⛶ để xem toàn màn hình, ⟲ để về ban đầu. Sinh tự động từ README.md.</p>
+</header>
+<nav><a href="#d1">2. Các thành phần</a><a href="#d2">3. Chủ đề, phân vùng, bản sao</a><a href="#d3">4. Log trên đĩa</a><a href="#d4">5. Sao chép: follower tự kéo</a><a href="#d5">8. Controller: một nguồn sự thật</a><a href="#d6">9. Epoch: chặn leader cũ</a><a href="#d7">11. Nhóm người đọc</a><a href="#d8">17. Kubernetes</a></nav>
+<main>
+<section class="card" id="d1">
+  <h2><span>2. Các thành phần</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart LR
+  subgraph shop[&quot;Cửa hàng giả lập (Python)&quot;]
+    P[&quot;shop-producer&lt;br/&gt;40 đơn/giây&quot;]
+    B1[&quot;billing #1&quot;]
+    B2[&quot;billing #2&quot;]
+    E[&quot;email&quot;]
+  end
+  subgraph cluster[&quot;Cụm Mạch Tin&quot;]
+    K1[(&quot;broker-1&lt;br/&gt;Go, log trên đĩa&quot;)]
+    K2[(&quot;broker-2&quot;)]
+    K3[(&quot;broker-3&quot;)]
+  end
+  C[&quot;controller&lt;br/&gt;FastAPI&quot;]
+  DB[(&quot;PostgreSQL 17&lt;br/&gt;metadata, offset,&lt;br/&gt;dữ liệu cửa hàng&quot;)]
+  W[&quot;web: React + nginx&lt;br/&gt;:3000&quot;]
+
+  P -- &quot;produce (tới leader)&quot; --&gt; K1 &amp; K2 &amp; K3
+  K1 &amp; K2 &amp; K3 -- &quot;fetch&quot; --&gt; B1 &amp; B2 &amp; E
+  K1 &lt;-. &quot;follower kéo dữ liệu&quot; .-&gt; K2
+  K2 &lt;-. &quot; &quot; .-&gt; K3
+  K1 &amp; K2 &amp; K3 -- &quot;nhịp tim 1s, báo ISR&quot; --&gt; C
+  B1 &amp; B2 &amp; E -- &quot;join, commit offset&quot; --&gt; C
+  P -- &quot;hỏi leader ở đâu&quot; --&gt; C
+  C --- DB
+  B1 &amp; B2 &amp; E --- DB
+  W -- &quot;/api&quot; --&gt; C</pre>
+</section>
+<section class="card" id="d2">
+  <h2><span>3. Chủ đề, phân vùng, bản sao</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart TB
+  T[&quot;chủ đề orders&quot;] --&gt; P0[&quot;phân vùng 0&quot;] &amp; P1[&quot;phân vùng 1&quot;] &amp; P2[&quot;...&quot;] &amp; P5[&quot;phân vùng 5&quot;]
+  P0 --&gt; R01[&quot;broker 1: leader&quot;] &amp; R02[&quot;broker 2: follower&quot;] &amp; R03[&quot;broker 3: follower&quot;]
+  P1 --&gt; R12[&quot;broker 2: leader&quot;] &amp; R13[&quot;broker 3: follower&quot;] &amp; R11[&quot;broker 1: follower&quot;]</pre>
+</section>
+<section class="card" id="d3">
+  <h2><span>4. Log trên đĩa</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart LR
+  A[&quot;Append(keys, values)&quot;] --&gt; W[&quot;ghi nối vào&lt;br/&gt;đoạn đang mở&quot;]
+  W --&gt; S{&quot;đoạn vượt&lt;br/&gt;SEGMENT_BYTES?&quot;}
+  S -- có --&gt; N[&quot;mở đoạn mới&lt;br/&gt;tên = offset kế tiếp&quot;]
+  S -- không --&gt; D[&quot;xong&quot;]
+  N --&gt; R{&quot;tổng dung lượng vượt&lt;br/&gt;RETENTION_BYTES?&quot;}
+  R -- có --&gt; X[&quot;xoá nguyên đoạn&lt;br/&gt;cũ nhất&quot;]
+  R -- không --&gt; D</pre>
+</section>
+<section class="card" id="d4">
+  <h2><span>5. Sao chép: follower tự kéo</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">sequenceDiagram
+  participant Pr as Producer
+  participant L as Leader (broker 1)
+  participant F2 as Follower (broker 2)
+  participant F3 as Follower (broker 3)
+  Pr-&gt;&gt;L: produce lô 20 tin, acks=all
+  L-&gt;&gt;L: ghi vào log, LEO 100 → 120
+  F2-&gt;&gt;L: fetch từ 100, replica=2, epoch=1
+  L--&gt;&gt;F2: tin 100..119
+  F3-&gt;&gt;L: fetch từ 100, replica=3, epoch=1
+  L--&gt;&gt;F3: tin 100..119
+  F2-&gt;&gt;L: fetch từ 120 (báo đã có tới 120)
+  F3-&gt;&gt;L: fetch từ 120
+  L-&gt;&gt;L: HW = min(LEO trong ISR) = 120
+  L--&gt;&gt;Pr: OK, base_offset 100</pre>
+</section>
+<section class="card" id="d5">
+  <h2><span>8. Controller: một nguồn sự thật</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart TB
+  HB[&quot;broker gửi nhịp tim mỗi 1s&lt;br/&gt;kèm LEO của từng phân vùng&quot;] --&gt; C[&quot;controller&quot;]
+  C --&gt; Q{&quot;broker im lặng&lt;br/&gt;quá BROKER_TIMEOUT_S (6s)?&quot;}
+  Q -- không --&gt; OK[&quot;giữ nguyên&quot;]
+  Q -- có --&gt; M[&quot;đánh dấu broker chết&quot;]
+  M --&gt; L[&quot;với mỗi phân vùng nó làm leader:&lt;br/&gt;chọn bản sao còn sống trong ISR&quot;]
+  L --&gt; H{&quot;có ai?&quot;}
+  H -- có --&gt; NL[&quot;leader mới, epoch + 1,&lt;br/&gt;bỏ broker chết khỏi ISR&quot;]
+  H -- không --&gt; OFF[&quot;phân vùng OFFLINE&lt;br/&gt;(leader = -1)&quot;]
+  NL --&gt; R[&quot;broker nhận metadata mới&lt;br/&gt;trong lần nhịp tim kế tiếp&quot;]</pre>
+</section>
+<section class="card" id="d6">
+  <h2><span>9. Epoch: chặn leader cũ</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">sequenceDiagram
+  participant B1 as Broker 1 (leader cũ, epoch 1)
+  participant C as Controller
+  participant B2 as Broker 2 (leader mới, epoch 2)
+  Note over B1: bị treo 7 giây
+  C-&gt;&gt;C: B1 quá hạn → chọn B2, epoch 2
+  B1-&gt;&gt;C: (tỉnh lại) báo ISR là [1], epoch 1
+  C--&gt;&gt;B1: 409 epoch cũ, bị từ chối
+  B1-&gt;&gt;C: nhịp tim
+  C--&gt;&gt;B1: bạn là follower, leader là 2, epoch 2
+  B1-&gt;&gt;B1: cắt log về HW, thành follower
+  B1-&gt;&gt;B2: fetch, epoch 2</pre>
+</section>
+<section class="card" id="d7">
+  <h2><span>11. Nhóm người đọc</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">sequenceDiagram
+  participant A as billing-A
+  participant B as billing-B
+  participant C as Controller
+  A-&gt;&gt;C: join nhóm billing
+  C--&gt;&gt;A: thế hệ 5, bạn giữ p0..p5
+  B-&gt;&gt;C: join nhóm billing
+  C-&gt;&gt;C: chia lại theo khoảng: A p0..p2, B p3..p5, thế hệ 6
+  C--&gt;&gt;B: thế hệ 6, bạn giữ p3..p5
+  A-&gt;&gt;C: commit p0 = 812, thế hệ 5
+  C--&gt;&gt;A: 409 thế hệ cũ
+  A-&gt;&gt;C: join lại
+  C--&gt;&gt;A: thế hệ 6, bạn giữ p0..p2</pre>
+</section>
+<section class="card" id="d8">
+  <h2><span>17. Kubernetes</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart TB
+  subgraph ns[&quot;namespace sd-v2-ch04&quot;]
+    HS[&quot;Service broker&lt;br/&gt;headless&quot;] --- B0[&quot;broker-0&quot;] &amp; B1[&quot;broker-1&quot;] &amp; B2[&quot;broker-2&quot;]
+    B0 --- V0[(&quot;PVC 2Gi&quot;)]
+    B1 --- V1[(&quot;PVC 2Gi&quot;)]
+    B2 --- V2[(&quot;PVC 2Gi&quot;)]
+    PDB[&quot;PodDisruptionBudget&lt;br/&gt;maxUnavailable 1&quot;] -.-&gt; B0 &amp; B1 &amp; B2
+    C[&quot;controller ×2&quot;] --- PG[(&quot;postgres StatefulSet&quot;)]
+    SH[&quot;shop-producer, billing ×2, email&quot;] --&gt; C
+    W[&quot;web NodePort 30304&quot;] --&gt; C
+  end</pre>
+</section>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/svg-pan-zoom@3.6.2/dist/svg-pan-zoom.min.js"></script>
+<script type="module">
+  import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+  mermaid.initialize({ startOnLoad: false, theme: "default", securityLevel: "strict" });
+  const cards = document.querySelectorAll(".card");
+  for (const [i, card] of cards.entries()) {
+    const stage = card.querySelector(".stage");
+    const code = card.querySelector(".src").textContent;
+    try {
+      const { svg } = await mermaid.render("d" + i, code);
+      stage.innerHTML = svg;
+      const el = stage.querySelector("svg");
+      el.removeAttribute("style");
+      const pz = svgPanZoom(el, { zoomEnabled: true, controlIconsEnabled: false, fit: true, center: true, minZoom: 0.2, maxZoom: 20, zoomScaleSensitivity: 0.3 });
+      const reset = () => { pz.resize(); pz.fit(); pz.center(); };
+      card.querySelector("[data-a=in]").onclick = () => pz.zoomIn();
+      card.querySelector("[data-a=out]").onclick = () => pz.zoomOut();
+      card.querySelector("[data-a=reset]").onclick = reset;
+      card.querySelector("[data-a=full]").onclick = async () => {
+        if (document.fullscreenElement) await document.exitFullscreen();
+        else await card.requestFullscreen();
+      };
+      card.addEventListener("fullscreenchange", () => setTimeout(reset, 50));
+      window.addEventListener("resize", () => pz.resize());
+    } catch (e) {
+      stage.textContent = "Không vẽ được sơ đồ: " + e.message;
+    }
+  }
+</script>
+</body>
+</html>

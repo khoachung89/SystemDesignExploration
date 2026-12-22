@@ -53,7 +53,7 @@ python3 tools/build_diagrams_html.py vol1/<thư-mục-chương>/README.md
 | 1 | [Tìm địa điểm gần: geohash và quadtree](vol2/ch01-proximity-service/) · Rust/axum (chỉ mục trong RAM), Python FastAPI + outbox, PostgreSQL, Redis Stream + đệm, React canvas, nginx, k8s HPA | ✅ Xong |
 | 2 | [Bạn bè ở gần: WebSocket và pub/sub chia shard](vol2/ch02-nearby-friends/) · Node.js/TS gateway WebSocket ×2, Redis pub/sub 2 shard (băm nhất quán), Python FastAPI + worker lịch sử, PostgreSQL, React radar, k8s HPA | ✅ Xong |
 | 3 | [Bản đồ và tìm đường: ô dữ liệu, A* có tính kẹt xe, luồng GPS](vol2/ch03-maps-navigation/) · Go router + máy vẽ ảnh bản đồ, Python FastAPI + worker giao thông + 250 xe mô phỏng, PostgreSQL pg_trgm, Redis stream, nginx làm CDN, React canvas, k8s HPA | ✅ Xong |
-| 4 | Distributed message queue | ⏳ |
+| 4 | [Hàng đợi tin nhắn phân tán: log trên đĩa, 3 bản sao, ISR, chuyển leader, nhóm người đọc](vol2/ch04-message-queue/) · 3 broker Go (chỉ thư viện chuẩn), controller Python FastAPI + PostgreSQL, cửa hàng giả lập tính tiền idempotent, React, k8s StatefulSet + PDB | ✅ Xong |
 | 5 | Metrics monitoring & alerting | ⏳ |
 | 6 | Ad click event aggregation | ⏳ |
 | 7 | Hotel reservation | ⏳ |

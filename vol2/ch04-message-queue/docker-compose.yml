@@ -1,0 +1,85 @@
+# Tập 2, chương 4: hàng đợi tin nhắn phân tán ("Mạch Tin").
+# `docker compose up --build -d`, then open http://localhost:3000.
+# A demo shop starts sending order events; two billing consumers and one
+# email consumer read them. Pause a broker from the page and watch failover.
+name: sd-v2-ch04
+
+x-db: &db
+  DATABASE_URL: postgresql://mq:mq@db:5432/mq
+  CONTROLLER_URL: http://controller:8000
+
+x-broker: &broker
+  build: ./broker
+  depends_on:
+    controller: { condition: service_healthy }
+  healthcheck: { test: ["CMD", "wget", "-qO-", "http://localhost:9091/healthz"], interval: 3s, timeout: 3s, retries: 20 }
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment: { POSTGRES_USER: mq, POSTGRES_PASSWORD: mq, POSTGRES_DB: mq }
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U mq"], interval: 2s, timeout: 3s, retries: 30 }
+
+  # Cluster metadata, leader election, consumer group offsets.
+  controller:
+    build: ./controller
+    environment:
+      <<: *db
+      SELF_URL: http://controller:8000
+      DEFAULT_TOPICS: orders:6:3
+    depends_on:
+      db: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+
+  # Each broker has its own disk. ADVERTISED_URL is how others reach it.
+  broker-1:
+    <<: *broker
+    environment: { BROKER_ID: "1", ADVERTISED_URL: http://broker-1:9091, CONTROLLER_URL: http://controller:8000 }
+    volumes: [b1:/data]
+  broker-2:
+    <<: *broker
+    environment: { BROKER_ID: "2", ADVERTISED_URL: http://broker-2:9091, CONTROLLER_URL: http://controller:8000 }
+    volumes: [b2:/data]
+  broker-3:
+    <<: *broker
+    environment: { BROKER_ID: "3", ADVERTISED_URL: http://broker-3:9091, CONTROLLER_URL: http://controller:8000 }
+    volumes: [b3:/data]
+
+  shop-producer:
+    build: ./controller
+    command: ["python", "-m", "app.shop", "produce"]
+    environment: { <<: *db, ORDERS_PER_SEC: "40" }
+    depends_on: &ready
+      broker-1: { condition: service_healthy }
+      broker-2: { condition: service_healthy }
+      broker-3: { condition: service_healthy }
+
+  billing:
+    build: ./controller
+    command: ["python", "-m", "app.shop", "consume", "billing"]
+    environment: *db
+    deploy: { replicas: 2 }
+    depends_on: *ready
+
+  email:
+    build: ./controller
+    command: ["python", "-m", "app.shop", "consume", "email"]
+    environment: *db
+    depends_on: *ready
+
+  web:
+    build: ./web
+    ports: ["3000:80"]
+    depends_on:
+      controller: { condition: service_healthy }
+
+volumes:
+  pgdata:
+  b1:
+  b2:
+  b3:

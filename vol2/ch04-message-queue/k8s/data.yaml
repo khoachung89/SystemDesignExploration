@@ -1,0 +1,103 @@
+apiVersion: v1
+kind: Secret
+metadata: { name: mq, namespace: sd-v2-ch04 }
+stringData:
+  POSTGRES_USER: mq
+  POSTGRES_PASSWORD: mq
+  POSTGRES_DB: mq
+  DATABASE_URL: postgresql://mq:mq@postgres:5432/mq
+  CONTROLLER_URL: http://controller:8000
+---
+apiVersion: v1
+kind: Service
+metadata: { name: postgres, namespace: sd-v2-ch04 }
+spec:
+  selector: { app: postgres }
+  ports: [{ port: 5432 }]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: postgres, namespace: sd-v2-ch04 }
+spec:
+  serviceName: postgres
+  replicas: 1
+  selector: { matchLabels: { app: postgres } }
+  template:
+    metadata: { labels: { app: postgres } }
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:17-alpine
+          envFrom: [{ secretRef: { name: mq } }]
+          env: [{ name: PGDATA, value: /var/lib/postgresql/data/pgdata }]
+          ports: [{ containerPort: 5432 }]
+          readinessProbe:
+            exec: { command: ["pg_isready", "-U", "mq"] }
+            periodSeconds: 3
+          volumeMounts: [{ name: data, mountPath: /var/lib/postgresql/data }]
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: { requests: { storage: 2Gi } }
+---
+# Headless: gives each broker a stable DNS name (broker-0.broker, broker-1.broker...).
+apiVersion: v1
+kind: Service
+metadata: { name: broker, namespace: sd-v2-ch04 }
+spec:
+  clusterIP: None
+  selector: { app: broker }
+  ports: [{ port: 9091 }]
+---
+# A StatefulSet, not a Deployment: each broker keeps its own disk and its own id
+# across restarts, because the controller assigns partitions to ids.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: broker, namespace: sd-v2-ch04 }
+spec:
+  serviceName: broker
+  replicas: 3
+  podManagementPolicy: Parallel
+  selector: { matchLabels: { app: broker } }
+  template:
+    metadata: { labels: { app: broker } }
+    spec:
+      terminationGracePeriodSeconds: 20
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector: { matchLabels: { app: broker } }
+      containers:
+        - name: broker
+          image: sd-v2-ch04-broker:latest
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: POD_NAME
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
+            - { name: ADVERTISED_URL, value: "http://$(POD_NAME).broker.sd-v2-ch04.svc.cluster.local:9091" }
+            - { name: CONTROLLER_URL, value: http://controller:8000 }
+          ports: [{ containerPort: 9091 }]
+          readinessProbe:
+            httpGet: { path: /healthz, port: 9091 }
+            periodSeconds: 3
+          resources:
+            requests: { cpu: 100m, memory: 64Mi }
+            limits: { memory: 256Mi }
+          volumeMounts: [{ name: data, mountPath: /data }]
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: { requests: { storage: 2Gi } }
+---
+# Losing more than one broker at once (node drain, upgrade) can take partitions below min ISR.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: { name: broker, namespace: sd-v2-ch04 }
+spec:
+  maxUnavailable: 1
+  selector: { matchLabels: { app: broker } }

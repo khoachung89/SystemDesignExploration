@@ -1,0 +1,104 @@
+apiVersion: v1
+kind: Service
+metadata: { name: controller, namespace: sd-v2-ch04 }
+spec:
+  selector: { app: controller }
+  ports: [{ port: 8000 }]
+---
+# Two replicas: only the one holding the PostgreSQL advisory lock runs the
+# failure watchdog; the other answers requests and takes over if the first dies.
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: controller, namespace: sd-v2-ch04 }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: controller } }
+  template:
+    metadata: { labels: { app: controller } }
+    spec:
+      containers:
+        - name: controller
+          image: sd-v2-ch04-controller:latest
+          imagePullPolicy: IfNotPresent
+          envFrom: [{ secretRef: { name: mq } }]
+          env:
+            - { name: SELF_URL, value: http://controller:8000 }
+            - { name: DEFAULT_TOPICS, value: "orders:6:3" }
+          ports: [{ containerPort: 8000 }]
+          readinessProbe:
+            httpGet: { path: /healthz, port: 8000 }
+            periodSeconds: 3
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: shop-producer, namespace: sd-v2-ch04 }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: shop-producer } }
+  template:
+    metadata: { labels: { app: shop-producer } }
+    spec:
+      containers:
+        - name: producer
+          image: sd-v2-ch04-controller:latest
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "app.shop", "produce"]
+          envFrom: [{ secretRef: { name: mq } }]
+          env: [{ name: ORDERS_PER_SEC, value: "40" }]
+---
+# Up to 6 members are useful: one per partition. A 7th would sit idle.
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: billing, namespace: sd-v2-ch04 }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: billing } }
+  template:
+    metadata: { labels: { app: billing } }
+    spec:
+      containers:
+        - name: consumer
+          image: sd-v2-ch04-controller:latest
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "app.shop", "consume", "billing"]
+          envFrom: [{ secretRef: { name: mq } }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: email, namespace: sd-v2-ch04 }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: email } }
+  template:
+    metadata: { labels: { app: email } }
+    spec:
+      containers:
+        - name: consumer
+          image: sd-v2-ch04-controller:latest
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "app.shop", "consume", "email"]
+          envFrom: [{ secretRef: { name: mq } }]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: web, namespace: sd-v2-ch04 }
+spec:
+  type: NodePort
+  selector: { app: web }
+  ports: [{ port: 80, nodePort: 30304 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: web, namespace: sd-v2-ch04 }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: web } }
+  template:
+    metadata: { labels: { app: web } }
+    spec:
+      containers:
+        - name: web
+          image: sd-v2-ch04-web:latest
+          imagePullPolicy: IfNotPresent
+          env: [{ name: CONTROLLER_HOST, value: controller.sd-v2-ch04.svc.cluster.local }]
+          ports: [{ containerPort: 80 }]
