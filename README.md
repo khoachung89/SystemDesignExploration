@@ -36,7 +36,7 @@ python3 tools/build_diagrams_html.py vol1/<thư-mục-chương>/README.md
 | 5 | [Băm nhất quán (consistent hashing)](vol1/ch05-consistent-hashing/) | Go (chỉ thư viện chuẩn) router + cache node · vòng băm, vnode, rendezvous · React · nginx · K8s (StatefulSet, headless Service) | ✅ Xong |
 | 6 | [Key-value store phân tán (kiểu Dynamo)](vol1/ch06-key-value-store/) | Go (chỉ thư viện chuẩn) · quorum N/R/W, vector clock, gossip, hinted handoff, read repair, Merkle anti-entropy, LSM (WAL, SSTable, Bloom) · React · nginx · K8s (StatefulSet, PDB) | ✅ Xong |
 | 7 | [Sinh ID duy nhất phân tán](vol1/ch07-unique-id-generator/) | Rust/axum · Snowflake (thuê worker ID qua Postgres, xử lý đồng hồ lùi), segment bộ đệm kép, ticket, UUID v4/v7 · PostgreSQL · React · nginx · K8s (Deployment, HPA) | ✅ Xong |
-| 8 | Rút gọn URL | | ⏳ |
+| 8 | [Rút gọn URL](vol1/ch08-url-shortener/) | Node.js/TS Fastify · counter + base62 có xáo trộn, băm có xử lý va chạm · Redis (cache, negative cache, stream lượt bấm) · worker Python · nginx edge cache (301 vs 302) · Next.js 16 · PostgreSQL · K8s (HPA, 2 ingress) | ✅ Xong |
 | 9 | Web crawler | | ⏳ |
 | 10 | Hệ thống thông báo | | ⏳ |
 | 11 | News feed | | ⏳ |
