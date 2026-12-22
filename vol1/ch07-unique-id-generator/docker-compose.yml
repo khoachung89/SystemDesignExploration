@@ -1,0 +1,48 @@
+# Chương 7 · Sinh ID duy nhất phân tán
+#   docker compose up --build -d     → UI: http://localhost:3000
+#   ./scripts/smoke-test.sh
+name: sd-ch07
+
+x-idgen: &idgen
+  build: ./idgen
+  image: sd-ch07/idgen:dev
+  restart: unless-stopped
+  depends_on:
+    db: { condition: service_healthy }
+  # Lets a stopped replica give its worker ID back before Docker kills it.
+  stop_grace_period: 5s
+  networks:
+    default:
+      aliases: [idgen]       # nginx balances over every container with this name
+
+x-env: &env
+  DATABASE_URL: postgres://idgen:idgen@db:5432/idgen
+  DATACENTER: "1"
+  EPOCH_MS: "1767225600000"  # 2026-01-01T00:00:00Z: 41 bits of ms last about 69 years from here
+
+services:
+  web:
+    build: ./web
+    image: sd-ch07/web:dev
+    ports: ["3000:80"]
+    depends_on: [idgen-1, idgen-2, idgen-3]
+
+  idgen-1: { <<: *idgen, environment: { <<: *env, NODE_NAME: idgen-1 } }
+  idgen-2: { <<: *idgen, environment: { <<: *env, NODE_NAME: idgen-2 } }
+  idgen-3: { <<: *idgen, environment: { <<: *env, NODE_NAME: idgen-3 } }
+
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: idgen
+      POSTGRES_PASSWORD: idgen
+      POSTGRES_DB: idgen
+    volumes: [pgdata:/var/lib/postgresql/data]
+    ports: ["127.0.0.1:5432:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U idgen"]
+      interval: 2s
+      retries: 30
+
+volumes:
+  pgdata: {}

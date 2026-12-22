@@ -1,0 +1,56 @@
+# Plain Deployment: the pods are identical and stateless. Their worker IDs do NOT come
+# from the pod name; each pod leases one from Postgres, so scaling, rolling updates and
+# crashes never hand the same worker ID to two live pods.
+apiVersion: v1
+kind: Service
+metadata:
+  name: idgen
+spec:
+  selector: { app: idgen }
+  ports: [{ name: http, port: 8080 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: idgen
+spec:
+  replicas: 3
+  selector:
+    matchLabels: { app: idgen }
+  template:
+    metadata:
+      labels: { app: idgen }
+    spec:
+      terminationGracePeriodSeconds: 10   # time to give the worker ID back on SIGTERM
+      containers:
+        - name: idgen
+          image: sd-ch07/idgen:dev
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: NODE_NAME
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
+            - name: DATABASE_URL
+              valueFrom: { secretKeyRef: { name: db, key: DATABASE_URL } }
+            - { name: DATACENTER, value: "1" }
+            - { name: EPOCH_MS, value: "1767225600000" }
+          ports: [{ name: http, containerPort: 8080 }]
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 3
+          resources:
+            requests: { cpu: 50m, memory: 32Mi }
+            limits: { memory: 128Mi }
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: idgen
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: idgen }
+  minReplicas: 3
+  maxReplicas: 20          # 32 worker IDs per datacenter: keep headroom for pods still shutting down
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: { type: Utilization, averageUtilization: 70 }

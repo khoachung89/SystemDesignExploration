@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chương 7 · Sinh ID duy nhất trong hệ phân tán · sơ đồ</title>
+<style>
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: #f4f6f8; color: #1f2933; }
+  header { padding: 20px 28px 4px; }
+  header h1 { margin: 0 0 4px; font-size: 1.4rem; }
+  header p { margin: 0; color: #6b7280; font-size: .9rem; }
+  nav { padding: 8px 28px; display: flex; flex-wrap: wrap; gap: 6px; }
+  nav a { font-size: .8rem; background: #fff; border: 1px solid #d1d5db; border-radius: 999px; padding: 3px 10px; color: #1f2933; text-decoration: none; }
+  main { padding: 8px 28px 40px; display: grid; gap: 20px; }
+  .card { background: #fff; border-radius: 10px; box-shadow: 0 1px 3px rgba(0,0,0,.08); overflow: hidden; }
+  .card h2 { font-size: 1rem; margin: 0; padding: 12px 16px; border-bottom: 1px solid #eef0f3; display: flex; justify-content: space-between; align-items: center; }
+  .tools button { border: 1px solid #d1d5db; background: #fff; border-radius: 6px; width: 30px; height: 28px; cursor: pointer; font-size: .95rem; margin-left: 4px; }
+  .tools button:hover { background: #eef2f7; }
+  .stage { height: 520px; cursor: grab; }
+  .stage:active { cursor: grabbing; }
+  .stage svg { width: 100%; height: 100%; max-width: none !important; }
+  .card:fullscreen { display: flex; flex-direction: column; border-radius: 0; }
+  .card:fullscreen .stage { flex: 1; height: auto; }
+  .src { display: none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Chương 7 · Sinh ID duy nhất trong hệ phân tán</h1>
+  <p>Cuộn chuột để phóng to/thu nhỏ, kéo để di chuyển, ⛶ để xem toàn màn hình, ⟲ để về ban đầu. Sinh tự động từ README.md.</p>
+</header>
+<nav><a href="#d1">1. Bài toán</a><a href="#d2">2. Sáu cách, đặt cạnh nhau</a><a href="#d3">3. Kiến trúc</a><a href="#d4">4. Snowflake: 64 bit chia thế nào</a><a href="#d5">5. Worker ID lấy ở đâu</a><a href="#d6">6. Khi đồng hồ chạy lùi</a><a href="#d7">7. Segment với bộ đệm kép</a><a href="#d8">8. Luồng một request</a><a href="#d9">9. Trên Kubernetes</a></nav>
+<main>
+<section class="card" id="d1">
+  <h2><span>1. Bài toán</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart LR
+    subgraph want[&quot;Yêu cầu&quot;]
+        U[&quot;Duy nhất toàn cục&quot;]
+        S[&quot;64 bit&quot;]
+        O[&quot;Tăng theo thời gian&quot;]
+        F[&quot;Nhanh, không có điểm chết&quot;]
+    end
+    subgraph pick[&quot;Cách nào đáp ứng tốt nhất&quot;]
+        SF[&quot;Snowflake: cả bốn,&lt;br/&gt;đổi lại phải quản lý worker ID và đồng hồ&quot;]
+    end
+    U --&gt; SF
+    S --&gt; SF
+    O --&gt; SF
+    F --&gt; SF</pre>
+</section>
+<section class="card" id="d2">
+  <h2><span>2. Sáu cách, đặt cạnh nhau</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">quadrantChart
+    title Tốc độ và mức phụ thuộc DB
+    x-axis &quot;Phụ thuộc DB nhiều&quot; --&gt; &quot;Không phụ thuộc DB&quot;
+    y-axis &quot;Chậm&quot; --&gt; &quot;Nhanh&quot;
+    quadrant-1 &quot;Lý tưởng&quot;
+    quadrant-2 &quot;Nhanh nhưng dựa DB&quot;
+    quadrant-3 &quot;Tránh khi tải lớn&quot;
+    quadrant-4 &quot;Độc lập nhưng chậm&quot;
+    ticket: [0.1, 0.1]
+    ticket_pair: [0.15, 0.12]
+    segment: [0.55, 0.6]
+    uuid4: [0.95, 0.75]
+    uuid7: [0.95, 0.7]
+    snowflake: [0.88, 0.95]</pre>
+</section>
+<section class="card" id="d3">
+  <h2><span>3. Kiến trúc</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart LR
+    B[&quot;Trình duyệt&lt;br/&gt;React&quot;] --&gt; N[&quot;nginx&lt;br/&gt;phục vụ UI + cân bằng /api&quot;]
+    N --&gt;|round-robin,&lt;br/&gt;gặp 503 thì thử bản khác| I1[&quot;idgen-1&lt;br/&gt;Rust/axum&quot;]
+    N --&gt; I2[&quot;idgen-2&quot;]
+    N --&gt; I3[&quot;idgen-3&quot;]
+    I1 &amp; I2 &amp; I3 --&gt;|&quot;thuê worker ID 2 giây/lần&lt;br/&gt;sequence, khối segment&quot;| P[(&quot;PostgreSQL&lt;br/&gt;worker_leases&lt;br/&gt;ticket_seq, ticket_odd/even&lt;br/&gt;id_segments&quot;)]</pre>
+</section>
+<section class="card" id="d4">
+  <h2><span>4. Snowflake: 64 bit chia thế nào</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart LR
+    A[&quot;1 bit&lt;br/&gt;dấu = 0&quot;] --- B[&quot;41 bit&lt;br/&gt;ms kể từ epoch&quot;] --- C[&quot;5 bit&lt;br/&gt;datacenter&quot;] --- D[&quot;5 bit&lt;br/&gt;worker&quot;] --- E[&quot;12 bit&lt;br/&gt;bộ đếm trong ms&quot;]</pre>
+</section>
+<section class="card" id="d5">
+  <h2><span>5. Worker ID lấy ở đâu</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">sequenceDiagram
+    participant R as Replica idgen-2
+    participant DB as Postgres worker_leases
+    R-&gt;&gt;DB: Lấy dòng đang thuộc mình, nếu không thì dòng trống/hết hạn nhỏ nhất&lt;br/&gt;(FOR UPDATE SKIP LOCKED), gia hạn 10 giây
+    DB--&gt;&gt;R: worker_id = 1
+    loop mỗi 2 giây
+        R-&gt;&gt;DB: gia hạn thêm 10 giây
+    end
+    Note over R: Nhận SIGTERM
+    R-&gt;&gt;DB: trả lại worker_id (holder = NULL)
+    Note over DB: Replica bị kill -9 thì không trả được,&lt;br/&gt;dòng tự hết hạn sau 10 giây</pre>
+</section>
+<section class="card" id="d6">
+  <h2><span>6. Khi đồng hồ chạy lùi</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart TD
+    A[&quot;now = giờ hệ thống + độ lệch thử nghiệm&quot;] --&gt; B{&quot;now so với&lt;br/&gt;ms đã cấp gần nhất&quot;}
+    B --&gt;|&quot;lớn hơn&quot;| C[&quot;bộ đếm = 0, cấp ID&quot;]
+    B --&gt;|&quot;bằng&quot;| D{&quot;bộ đếm &lt; 4095?&quot;}
+    D --&gt;|có| E[&quot;bộ đếm + 1, cấp ID&quot;]
+    D --&gt;|không| F[&quot;quay chờ sang ms sau&quot;] --&gt; A
+    B --&gt;|&quot;nhỏ hơn ≤ 5 ms&quot;| G[&quot;đợi đồng hồ đuổi kịp&lt;br/&gt;(clock_waits + 1)&quot;] --&gt; A
+    B --&gt;|&quot;nhỏ hơn &gt; 5 ms&quot;| H[&quot;từ chối: 503&lt;br/&gt;clock moved backwards&quot;]</pre>
+</section>
+<section class="card" id="d7">
+  <h2><span>7. Segment với bộ đệm kép</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">sequenceDiagram
+    participant C as Người gọi
+    participant S as Replica (RAM)
+    participant DB as Postgres id_segments
+    C-&gt;&gt;S: next()
+    S--&gt;&gt;C: 1001 (từ khối hiện tại 1001..2000)
+    Note over S: Còn dưới 20% khối
+    S-)DB: (chạy nền) UPDATE ... SET max = max + 1000 RETURNING
+    DB--)S: khối dự phòng 5001..6000
+    C-&gt;&gt;S: next() ... hết khối hiện tại
+    S--&gt;&gt;C: 5001 (chuyển sang khối dự phòng, không phải đợi DB)</pre>
+</section>
+<section class="card" id="d8">
+  <h2><span>8. Luồng một request</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">sequenceDiagram
+    participant B as Trình duyệt
+    participant N as nginx
+    participant I as idgen-k
+    participant DB as Postgres
+    B-&gt;&gt;N: GET /api/next?strategy=snowflake&amp;count=4
+    N-&gt;&gt;I: chọn replica theo round-robin
+    alt có worker ID và đồng hồ ổn
+        I--&gt;&gt;N: 200 {ids, node, worker}
+    else chưa thuê được worker ID hoặc đồng hồ lùi nhiều
+        I--&gt;&gt;N: 503
+        N-&gt;&gt;I: thử replica khác
+    end
+    N--&gt;&gt;B: danh sách ID
+    Note over I,DB: strategy=ticket hay segment mới chạm DB</pre>
+</section>
+<section class="card" id="d9">
+  <h2><span>9. Trên Kubernetes</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart TB
+    subgraph ns[&quot;namespace sd-ch07&quot;]
+        ING[&quot;Ingress idgen.localtest.me&quot;] --&gt; W[&quot;web (nginx + UI)&quot;]
+        W --&gt; SVC[&quot;Service idgen&quot;]
+        SVC --&gt; D[&quot;Deployment idgen&lt;br/&gt;3 pod, HPA 3 → 20&quot;]
+        D --&gt; PG[(&quot;StatefulSet postgres&quot;)]
+        SEC[&quot;Secret db&lt;br/&gt;DATABASE_URL&quot;] -.-&gt; D
+    end</pre>
+</section>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/svg-pan-zoom@3.6.2/dist/svg-pan-zoom.min.js"></script>
+<script type="module">
+  import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+  mermaid.initialize({ startOnLoad: false, theme: "default", securityLevel: "strict" });
+  const cards = document.querySelectorAll(".card");
+  for (const [i, card] of cards.entries()) {
+    const stage = card.querySelector(".stage");
+    const code = card.querySelector(".src").textContent;
+    try {
+      const { svg } = await mermaid.render("d" + i, code);
+      stage.innerHTML = svg;
+      const el = stage.querySelector("svg");
+      el.removeAttribute("style");
+      const pz = svgPanZoom(el, { zoomEnabled: true, controlIconsEnabled: false, fit: true, center: true, minZoom: 0.2, maxZoom: 20, zoomScaleSensitivity: 0.3 });
+      const reset = () => { pz.resize(); pz.fit(); pz.center(); };
+      card.querySelector("[data-a=in]").onclick = () => pz.zoomIn();
+      card.querySelector("[data-a=out]").onclick = () => pz.zoomOut();
+      card.querySelector("[data-a=reset]").onclick = reset;
+      card.querySelector("[data-a=full]").onclick = async () => {
+        if (document.fullscreenElement) await document.exitFullscreen();
+        else await card.requestFullscreen();
+      };
+      card.addEventListener("fullscreenchange", () => setTimeout(reset, 50));
+      window.addEventListener("resize", () => pz.resize());
+    } catch (e) {
+      stage.textContent = "Không vẽ được sơ đồ: " + e.message;
+    }
+  }
+</script>
+</body>
+</html>

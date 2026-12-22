@@ -1,0 +1,24 @@
+# Serves the UI and spreads /api over the idgen replicas.
+# ${IDGEN_HOST} resolves to every replica ("idgen" alias in compose, the Service name in Kubernetes).
+upstream idgen {
+    zone idgen 64k;
+    server ${IDGEN_HOST}:8080 resolve;
+}
+
+server {
+    listen 80;
+    resolver ${NGINX_LOCAL_RESOLVERS} valid=5s ipv6=off;
+    root /usr/share/nginx/html;
+
+    location / {
+        try_files $uri /index.html;
+    }
+
+    location /api/ {
+        proxy_pass http://idgen;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_next_upstream error timeout http_503;   # a replica without a worker ID answers 503
+        proxy_read_timeout 60s;                        # the benchmark can take a few seconds
+    }
+}
