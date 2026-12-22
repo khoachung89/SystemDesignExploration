@@ -1,0 +1,80 @@
+apiVersion: v1
+kind: Secret
+metadata: { name: dinhbang, namespace: sd-v2-ch10 }
+stringData:
+  POSTGRES_PASSWORD: dinhbang
+  DATABASE_URL: postgresql://dinhbang:dinhbang@postgres:5432/dinhbang
+---
+# PostgreSQL is the record of every match. Redis can be rebuilt from it.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: postgres, namespace: sd-v2-ch10 }
+spec:
+  serviceName: postgres
+  replicas: 1
+  selector: { matchLabels: { app: postgres } }
+  template:
+    metadata: { labels: { app: postgres } }
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:17-alpine
+          env:
+            - { name: POSTGRES_USER, value: dinhbang }
+            - { name: POSTGRES_DB, value: dinhbang }
+            - { name: POSTGRES_PASSWORD, valueFrom: { secretKeyRef: { name: dinhbang, key: POSTGRES_PASSWORD } } }
+            - { name: PGDATA, value: /var/lib/postgresql/data/pg }
+          ports: [{ containerPort: 5432 }]
+          readinessProbe:
+            exec: { command: ["pg_isready", "-U", "dinhbang"] }
+            periodSeconds: 5
+          volumeMounts: [{ name: data, mountPath: /var/lib/postgresql/data }]
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: { requests: { storage: 2Gi } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: postgres, namespace: sd-v2-ch10 }
+spec:
+  selector: { app: postgres }
+  ports: [{ port: 5432 }]
+---
+# One Redis holds the sorted sets. AOF keeps them across a restart;
+# noeviction makes Redis refuse writes instead of dropping players silently.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: redis, namespace: sd-v2-ch10 }
+spec:
+  serviceName: redis
+  replicas: 1
+  selector: { matchLabels: { app: redis } }
+  template:
+    metadata: { labels: { app: redis } }
+    spec:
+      containers:
+        - name: redis
+          image: redis:7-alpine
+          args: ["redis-server", "--appendonly", "yes", "--maxmemory", "900mb", "--maxmemory-policy", "noeviction"]
+          ports: [{ containerPort: 6379 }]
+          readinessProbe:
+            exec: { command: ["redis-cli", "ping"] }
+            periodSeconds: 3
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { memory: 1Gi }
+          volumeMounts: [{ name: data, mountPath: /data }]
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: { requests: { storage: 2Gi } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: redis, namespace: sd-v2-ch10 }
+spec:
+  selector: { app: redis }
+  ports: [{ port: 6379 }]

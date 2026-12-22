@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chương 10 · Bảng xếp hạng game theo thời gian thực (&quot;Đỉnh Bảng&quot;) · sơ đồ</title>
+<style>
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: #f4f6f8; color: #1f2933; }
+  header { padding: 20px 28px 4px; }
+  header h1 { margin: 0 0 4px; font-size: 1.4rem; }
+  header p { margin: 0; color: #6b7280; font-size: .9rem; }
+  nav { padding: 8px 28px; display: flex; flex-wrap: wrap; gap: 6px; }
+  nav a { font-size: .8rem; background: #fff; border: 1px solid #d1d5db; border-radius: 999px; padding: 3px 10px; color: #1f2933; text-decoration: none; }
+  main { padding: 8px 28px 40px; display: grid; gap: 20px; }
+  .card { background: #fff; border-radius: 10px; box-shadow: 0 1px 3px rgba(0,0,0,.08); overflow: hidden; }
+  .card h2 { font-size: 1rem; margin: 0; padding: 12px 16px; border-bottom: 1px solid #eef0f3; display: flex; justify-content: space-between; align-items: center; }
+  .tools button { border: 1px solid #d1d5db; background: #fff; border-radius: 6px; width: 30px; height: 28px; cursor: pointer; font-size: .95rem; margin-left: 4px; }
+  .tools button:hover { background: #eef2f7; }
+  .stage { height: 520px; cursor: grab; }
+  .stage:active { cursor: grabbing; }
+  .stage svg { width: 100%; height: 100%; max-width: none !important; }
+  .card:fullscreen { display: flex; flex-direction: column; border-radius: 0; }
+  .card:fullscreen .stage { flex: 1; height: auto; }
+  .src { display: none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Chương 10 · Bảng xếp hạng game theo thời gian thực (&quot;Đỉnh Bảng&quot;)</h1>
+  <p>Cuộn chuột để phóng to/thu nhỏ, kéo để di chuyển, ⛶ để xem toàn màn hình, ⟲ để về ban đầu. Sinh tự động từ README.md.</p>
+</header>
+<nav><a href="#d1">2. Các thành phần</a><a href="#d2">3. Vì sao sorted set</a><a href="#d3">4. Điểm số: gộp điểm và thời gian vào một số</a><a href="#d4">5. Một trận thắng đi qua những đâu</a><a href="#d5">7. Khi một sorted set không đủ: chia mảnh</a><a href="#d6">8. Khi Redis mất dữ liệu</a><a href="#d7">giao diện: http://&lt;node-ip&gt;:30310</a></nav>
+<main>
+<section class="card" id="d1">
+  <h2><span>2. Các thành phần</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart LR
+  P[Người chơi&lt;br/&gt;trình duyệt] --&gt;|HTTP + SSE| W[web&lt;br/&gt;nginx]
+  G[Game server] --&gt;|POST /api/matches| W
+  W --&gt; A1[api #1&lt;br/&gt;Rust]
+  W --&gt; A2[api #2&lt;br/&gt;Rust]
+  A1 &amp; A2 --&gt;|INSERT trận| PG[(PostgreSQL&lt;br/&gt;matches, players)]
+  A1 &amp; A2 --&gt;|Lua: cộng điểm + ZADD| R[(Redis&lt;br/&gt;sorted set lb:2026-12)]
+  R -.-&gt;|PUBLISH lb:changed| A1 &amp; A2
+  A1 &amp; A2 -.-&gt;|SSE top 10| P</pre>
+</section>
+<section class="card" id="d2">
+  <h2><span>3. Vì sao sorted set</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart TB
+  subgraph SL[Skip list: mỗi tầng trên bỏ bớt phần tử]
+    direction LR
+    L3[&quot;tầng 3: 9000 ─────────────── 4200&quot;]
+    L2[&quot;tầng 2: 9000 ───── 7100 ───── 4200&quot;]
+    L1[&quot;tầng 1: 9000 → 8800 → 7100 → 5600 → 4200&quot;]
+  end
+  Q[Tìm điểm 5600] --&gt; L3 --&gt; L2 --&gt; L1
+  N[Mỗi bước nhảy ghi số phần tử bỏ qua,&lt;br/&gt;cộng dồn lại là ra hạng] -.-&gt; L1</pre>
+</section>
+<section class="card" id="d3">
+  <h2><span>4. Điểm số: gộp điểm và thời gian vào một số</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart LR
+  P[&quot;points = 1800&quot;] --&gt; S[&quot;score = 1800 × 10^8&lt;br/&gt;+ (10^8 − 1 − ticks)&quot;]
+  T[&quot;thắng lúc ngày 3, 14:05&lt;br/&gt;ticks = 2 235 000&quot;] --&gt; S
+  S --&gt; V[&quot;180 097 764 999&quot;]
+  V --&gt;|&quot;÷ 10^8, làm tròn xuống&quot;| P2[&quot;1800 điểm&quot;]</pre>
+</section>
+<section class="card" id="d4">
+  <h2><span>5. Một trận thắng đi qua những đâu</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">sequenceDiagram
+  participant G as Game server
+  participant A as api (Rust)
+  participant PG as PostgreSQL
+  participant R as Redis
+  participant B as Trình duyệt khác
+  G-&gt;&gt;A: POST /api/matches (match_id, player, points)
+  A-&gt;&gt;PG: INSERT matches ... ON CONFLICT (match_id) DO NOTHING
+  alt match_id đã có (gửi lại)
+    PG--&gt;&gt;A: không có dòng nào
+    A--&gt;&gt;G: duplicate true, hạng hiện tại
+  else trận mới
+    PG--&gt;&gt;A: thời điểm ghi nhận
+    A-&gt;&gt;R: EVALSHA win (HINCRBY pts, ZADD, ZREVRANK)
+    R--&gt;&gt;A: tổng điểm, hạng
+    A-&gt;&gt;R: PUBLISH lb:changed
+    A--&gt;&gt;G: điểm, hạng
+    R--&gt;&gt;A: tin nhắn trên kênh lb:changed
+    A--&gt;&gt;B: SSE event top (tối đa 4 lần mỗi giây)
+  end</pre>
+</section>
+<section class="card" id="d5">
+  <h2><span>7. Khi một sorted set không đủ: chia mảnh</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart TB
+  subgraph A[Chia theo khoảng điểm]
+    direction LR
+    A1[&quot;mảnh 0–999&quot;] --- A2[&quot;mảnh 1000–4999&quot;] --- A3[&quot;mảnh ≥ 5000&quot;]
+  end
+  subgraph B[Chia theo băm id người chơi: repo này dùng]
+    direction LR
+    B1[&quot;lbs:m:0&quot;] --- B2[&quot;lbs:m:1&quot;] --- B3[&quot;lbs:m:2&quot;] --- B4[&quot;lbs:m:3&quot;]
+  end
+  A -.- AN[&quot;Hạng = hạng trong mảnh + tổng số người ở các mảnh cao hơn.&lt;br/&gt;Người lên điểm phải chuyển mảnh.&quot;]
+  B -.- BN[&quot;Ghi rải đều, người không bao giờ chuyển mảnh.&lt;br/&gt;Top 10 = gộp top 10 của từng mảnh.&lt;br/&gt;Hạng = đếm người điểm cao hơn ở MỌI mảnh.&quot;]</pre>
+</section>
+<section class="card" id="d6">
+  <h2><span>8. Khi Redis mất dữ liệu</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart LR
+  PG[(matches)] --&gt;|&quot;SELECT player, sum(points), max(played_at)&lt;br/&gt;GROUP BY player&quot;| A[api]
+  A --&gt;|ZADD vào lb:m:rebuild| R1[(khóa tạm)]
+  R1 --&gt;|RENAME → lb:m| R2[(bảng thật)]</pre>
+</section>
+<section class="card" id="d7">
+  <h2><span>giao diện: http://&lt;node-ip&gt;:30310</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart TB
+  subgraph ns[namespace sd-v2-ch10]
+    WEB[Deployment web&lt;br/&gt;NodePort 30310] --&gt; API[Deployment api&lt;br/&gt;2–10 bản, HPA theo CPU]
+    API --&gt; RS[(StatefulSet redis&lt;br/&gt;AOF, PVC 2Gi)]
+    API --&gt; PS[(StatefulSet postgres&lt;br/&gt;PVC 2Gi)]
+  end</pre>
+</section>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/svg-pan-zoom@3.6.2/dist/svg-pan-zoom.min.js"></script>
+<script type="module">
+  import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+  mermaid.initialize({ startOnLoad: false, theme: "default", securityLevel: "strict" });
+  const cards = document.querySelectorAll(".card");
+  for (const [i, card] of cards.entries()) {
+    const stage = card.querySelector(".stage");
+    const code = card.querySelector(".src").textContent;
+    try {
+      const { svg } = await mermaid.render("d" + i, code);
+      stage.innerHTML = svg;
+      const el = stage.querySelector("svg");
+      el.removeAttribute("style");
+      const pz = svgPanZoom(el, { zoomEnabled: true, controlIconsEnabled: false, fit: true, center: true, minZoom: 0.2, maxZoom: 20, zoomScaleSensitivity: 0.3 });
+      const reset = () => { pz.resize(); pz.fit(); pz.center(); };
+      card.querySelector("[data-a=in]").onclick = () => pz.zoomIn();
+      card.querySelector("[data-a=out]").onclick = () => pz.zoomOut();
+      card.querySelector("[data-a=reset]").onclick = reset;
+      card.querySelector("[data-a=full]").onclick = async () => {
+        if (document.fullscreenElement) await document.exitFullscreen();
+        else await card.requestFullscreen();
+      };
+      card.addEventListener("fullscreenchange", () => setTimeout(reset, 50));
+      window.addEventListener("resize", () => pz.resize());
+    } catch (e) {
+      stage.textContent = "Không vẽ được sơ đồ: " + e.message;
+    }
+  }
+</script>
+</body>
+</html>

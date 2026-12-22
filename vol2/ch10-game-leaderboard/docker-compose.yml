@@ -1,0 +1,46 @@
+# Tập 2, chương 10 · "Đỉnh Bảng": bảng xếp hạng game theo thời gian thực.
+#   docker compose up --build -d   rồi mở http://localhost:3010
+name: sd-v2-ch10
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: dinhbang
+      POSTGRES_PASSWORD: dinhbang
+      POSTGRES_DB: dinhbang
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dinhbang"]
+      interval: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    # AOF giúp bảng sống sót khi Redis khởi động lại; nếu mất hẳn thì dựng lại từ PostgreSQL.
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    volumes: [redisdata:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      retries: 20
+
+  api:
+    build: ./server
+    environment:
+      DATABASE_URL: postgres://dinhbang:dinhbang@postgres:5432/dinhbang
+      REDIS_URL: redis://redis:6379
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    deploy:
+      replicas: 2
+
+  web:
+    build: ./web
+    ports: ["3010:80"]
+    depends_on: [api]
+
+volumes:
+  pgdata:
+  redisdata:

@@ -59,7 +59,7 @@ python3 tools/build_diagrams_html.py vol1/<thư-mục-chương>/README.md
 | 7 | [Đặt phòng khách sạn: tồn kho theo đêm, bán vượt có kiểm soát, 4 cách giữ phòng khi tranh chấp, khoá chống trùng khi đặt và khi thu tiền, giữ phòng có hạn, chia shard theo khách sạn](vol2/ch07-hotel-reservation/) · TypeScript Fastify ×2, Python FastAPI (thanh toán giả lập), PostgreSQL 2 shard, Redis, Next.js, nginx, k8s (StatefulSet shard, HPA) | ✅ Xong |
 | 8 | [Dịch vụ email: cửa SMTP chỉ cất rồi xếp hàng, hàng đợi gửi đi có thử lại và trả thư, gom hội thoại theo Message-ID, lưu tệp một lần theo SHA-256, chia bảng theo người dùng, tìm kiếm không dấu, thư mới hiện ngay bằng SSE](vol2/ch08-email-service/) · Go (chỉ thư viện chuẩn) cửa SMTP và nhà cung cấp giả lập, Python FastAPI + worker, PostgreSQL phân vùng, Redis Streams + pub/sub, React, nginx, k8s HPA | ✅ Xong |
 | 9 | [Lưu trữ đối tượng: tách siêu dữ liệu khỏi byte, 3 bản sao hoặc mã xóa Reed–Solomon 4+2 tự viết, node dữ liệu ghi nối đuôi vào file pack có CRC và nén lại, kiểm tra định kỳ và tự sửa, dọn rác qua hàng chờ trong giao dịch, phiên bản và dấu xóa, liệt kê kiểu thư mục, tải nhiều phần, liên kết ký sẵn](vol2/ch09-object-storage/) · Go (chỉ thư viện chuẩn) node dữ liệu, Node.js/TypeScript Fastify, PostgreSQL, React, nginx không đệm, k8s StatefulSet + headless Service | ✅ Xong |
-| 10 | Real-time gaming leaderboard | ⏳ |
+| 10 | [Bảng xếp hạng game theo tháng, cập nhật trực tiếp](vol2/ch10-game-leaderboard/) · Rust, Redis sorted set, PostgreSQL, React | ✅ Xong |
 | 11 | Payment system | ⏳ |
 | 12 | Digital wallet | ⏳ |
 | 13 | Stock exchange | ⏳ |
