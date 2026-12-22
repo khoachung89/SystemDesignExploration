@@ -1,0 +1,73 @@
+# Vol 2, ch 9: object storage "Hầm Chứa".
+#   docker compose up --build -d     then open http://localhost:3009
+# Six data nodes, because erasure coding 4+2 puts 6 shards on 6 different nodes.
+# The API keeps metadata in PostgreSQL and the bytes on the data nodes.
+x-datanode: &datanode
+  build: ./datanode
+  restart: unless-stopped
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment: { POSTGRES_USER: ham, POSTGRES_PASSWORD: ham, POSTGRES_DB: hamchua }
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ham"]
+      interval: 3s
+      retries: 20
+
+  dn1:
+    <<: *datanode
+    environment: { NODE_ID: dn1 }
+    volumes: [dn1:/data]
+
+  dn2:
+    <<: *datanode
+    environment: { NODE_ID: dn2 }
+    volumes: [dn2:/data]
+
+  dn3:
+    <<: *datanode
+    environment: { NODE_ID: dn3 }
+    volumes: [dn3:/data]
+
+  dn4:
+    <<: *datanode
+    environment: { NODE_ID: dn4 }
+    volumes: [dn4:/data]
+
+  dn5:
+    <<: *datanode
+    environment: { NODE_ID: dn5 }
+    volumes: [dn5:/data]
+
+  dn6:
+    <<: *datanode
+    environment: { NODE_ID: dn6 }
+    volumes: [dn6:/data]
+
+  api:
+    build: ./api
+    environment:
+      DATABASE_URL: postgresql://ham:ham@postgres:5432/hamchua
+      DATANODES: dn1=http://dn1:9000,dn2=http://dn2:9000,dn3=http://dn3:9000,dn4=http://dn4:9000,dn5=http://dn5:9000,dn6=http://dn6:9000
+      ACCESS_KEY: hamchua-demo
+      PRESIGN_SECRET: chi-de-hoc-doi-khi-chay-that
+    deploy: { replicas: 2 }
+    depends_on:
+      postgres: { condition: service_healthy }
+      dn1: { condition: service_started }
+
+  web:
+    build: ./web
+    ports: ["3009:80"]
+    depends_on: [api]
+
+volumes:
+  pgdata:
+  dn1:
+  dn2:
+  dn3:
+  dn4:
+  dn5:
+  dn6:

@@ -1,0 +1,69 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: api, namespace: sd-v2-ch09 }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: api } }
+  template:
+    metadata: { labels: { app: api } }
+    spec:
+      containers:
+        - name: api
+          image: sd-v2-ch09-api:latest
+          imagePullPolicy: IfNotPresent
+          envFrom: [{ secretRef: { name: hamchua } }]
+          env:
+            - name: DATANODES
+              value: >-
+                datanode-0=http://datanode-0.datanode:9000,datanode-1=http://datanode-1.datanode:9000,
+                datanode-2=http://datanode-2.datanode:9000,datanode-3=http://datanode-3.datanode:9000,
+                datanode-4=http://datanode-4.datanode:9000,datanode-5=http://datanode-5.datanode:9000
+          ports: [{ containerPort: 8080 }]
+          readinessProbe:
+            httpGet: { path: /api/healthz, port: 8080 }
+            periodSeconds: 5
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits: { memory: 512Mi }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: api, namespace: sd-v2-ch09 }
+spec:
+  selector: { app: api }
+  ports: [{ port: 8080 }]
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: { name: api, namespace: sd-v2-ch09 }
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: api }
+  minReplicas: 2
+  maxReplicas: 6
+  metrics:
+    - type: Resource
+      resource: { name: cpu, target: { type: Utilization, averageUtilization: 70 } }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: web, namespace: sd-v2-ch09 }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: web } }
+  template:
+    metadata: { labels: { app: web } }
+    spec:
+      containers:
+        - name: web
+          image: sd-v2-ch09-web:latest
+          imagePullPolicy: IfNotPresent
+          env: [{ name: API_HOST, value: api.sd-v2-ch09.svc.cluster.local }]
+          ports: [{ containerPort: 80 }]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: web, namespace: sd-v2-ch09 }
+spec:
+  type: NodePort
+  selector: { app: web }
+  ports: [{ port: 80, nodePort: 30309 }]

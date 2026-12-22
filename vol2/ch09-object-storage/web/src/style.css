@@ -1,0 +1,64 @@
+:root {
+  --ink: #23302e; --paper: #f4f5f1; --line: #d9ddd3; --accent: #2f8f83; --accent-soft: #dcefea;
+  --muted: #6c7672; --good: #2f7d5b; --bad: #b5443c; --stone: #3b4a47;
+  font-family: system-ui, "Segoe UI", Roboto, sans-serif; color: var(--ink); background: var(--paper);
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+button { font: inherit; cursor: pointer; border: 1px solid var(--line); background: white; border-radius: 6px; padding: 5px 10px; color: var(--ink); }
+button.primary, button.on { background: var(--accent); border-color: var(--accent); color: white; }
+button:disabled { opacity: .5; cursor: default; }
+button.link { border: 0; background: none; color: var(--accent); padding: 0; text-decoration: underline; }
+input, select { font: inherit; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: white; }
+input[type="checkbox"] { width: auto; }
+.err { color: var(--bad); padding: 6px 0; cursor: pointer; }
+.empty { color: var(--muted); padding: 24px; }
+.app { min-height: 100vh; display: flex; flex-direction: column; }
+header { display: flex; align-items: center; gap: 14px; padding: 9px 16px; background: var(--stone); color: white; }
+header .brand { font-weight: 800; font-size: 21px; letter-spacing: .5px; color: #9ee0d4; }
+header nav { display: flex; gap: 6px; }
+header nav button { background: transparent; color: white; border-color: #5a6b67; }
+header nav button.on { background: var(--accent); border-color: var(--accent); }
+header .sub { margin-left: auto; font-size: 13px; opacity: .75; }
+.flash { background: #f6e1de; padding: 6px 16px; }
+main { flex: 1; display: grid; grid-template-columns: 260px 1fr; }
+aside { padding: 12px; border-right: 1px solid var(--line); display: flex; flex-direction: column; gap: 4px; }
+aside h3 { margin: 4px 0 8px; font-size: 14px; color: var(--muted); text-transform: uppercase; }
+aside > button { display: flex; flex-direction: column; align-items: flex-start; border: 0; background: none; text-align: left; }
+aside > button.on { background: var(--accent-soft); }
+aside small { color: var(--muted); }
+.newbucket { display: grid; gap: 6px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+.newbucket label { font-size: 14px; }
+.browser { padding: 14px 18px; min-width: 0; }
+.bar { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+.bar .crumbs { flex: 1; font-weight: 600; }
+.bar .ver { font-size: 14px; }
+.progress { margin: 8px 0; font-size: 14px; }
+.progress div { height: 6px; background: var(--line); border-radius: 3px; margin-top: 4px; }
+.progress i { display: block; height: 100%; background: var(--accent); border-radius: 3px; transition: width .2s; }
+table { width: 100%; border-collapse: collapse; background: white; }
+th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid #eceee8; font-size: 14px; }
+th { color: var(--muted); font-weight: 600; }
+tr.folder { cursor: pointer; }
+tr.folder:hover { background: var(--accent-soft); }
+td.acts { text-align: right; white-space: nowrap; }
+td.acts button { margin-left: 4px; }
+.pager { display: flex; gap: 8px; margin-top: 10px; }
+.versions { margin-top: 16px; background: white; border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; }
+.versions h4 { margin: 0 0 8px; }
+.versions div { display: flex; gap: 12px; align-items: center; font-size: 14px; padding: 4px 0; }
+.versions div.latest { font-weight: 600; }
+.versions b { color: var(--accent); }
+.lab { padding: 16px; display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.lab section { background: white; border: 1px solid var(--line); border-radius: 10px; padding: 12px 16px; }
+.lab h3 { margin: 4px 0 10px; font-size: 15px; }
+.nodes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.node { border: 2px solid var(--good); border-radius: 8px; padding: 8px; display: flex; flex-direction: column; gap: 2px; }
+.node.down { border-color: var(--bad); background: #fbefed; }
+.node small { color: var(--muted); }
+.node button { margin-top: 6px; }
+.facts { font-size: 14px; }
+.row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.row input { flex: 1; min-width: 180px; }
+.log { grid-column: 1 / -1; font-family: ui-monospace, Menlo, monospace; font-size: 12px; max-height: 300px; overflow: auto; }
+.log div { padding: 2px 0; border-bottom: 1px solid #f0f1ec; }

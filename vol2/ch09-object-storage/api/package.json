@@ -1,0 +1,23 @@
+{
+  "name": "sd-v2-ch09-api",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Hầm Chứa API: buckets, objects, versions, multipart upload, placement and repair",
+  "type": "module",
+  "main": "dist/index.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/index.js",
+    "test": "tsc -p tsconfig.json && node --test dist/*.test.js"
+  },
+  "engines": { "node": ">=22" },
+  "dependencies": {
+    "fastify": "^5.12.10",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "@types/pg": "^8.23.1",
+    "typescript": "^5.9.3"
+  }
+}

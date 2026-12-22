@@ -1,0 +1,96 @@
+apiVersion: v1
+kind: Secret
+metadata: { name: hamchua, namespace: sd-v2-ch09 }
+stringData:
+  POSTGRES_PASSWORD: ham
+  DATABASE_URL: postgresql://ham:ham@postgres:5432/hamchua
+  ACCESS_KEY: hamchua-demo
+  PRESIGN_SECRET: chi-de-hoc-doi-khi-chay-that
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: postgres, namespace: sd-v2-ch09 }
+spec:
+  serviceName: postgres
+  replicas: 1
+  selector: { matchLabels: { app: postgres } }
+  template:
+    metadata: { labels: { app: postgres } }
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:17-alpine
+          env:
+            - { name: POSTGRES_USER, value: ham }
+            - { name: POSTGRES_DB, value: hamchua }
+            - { name: POSTGRES_PASSWORD, valueFrom: { secretKeyRef: { name: hamchua, key: POSTGRES_PASSWORD } } }
+            - { name: PGDATA, value: /var/lib/postgresql/data/pg }
+          ports: [{ containerPort: 5432 }]
+          readinessProbe:
+            exec: { command: ["pg_isready", "-U", "ham"] }
+            periodSeconds: 5
+          volumeMounts: [{ name: data, mountPath: /var/lib/postgresql/data }]
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: { requests: { storage: 2Gi } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: postgres, namespace: sd-v2-ch09 }
+spec:
+  selector: { app: postgres }
+  ports: [{ port: 5432 }]
+---
+# Each data node keeps its own disk, and its name (datanode-0 … datanode-5)
+# stays the same across restarts, so the placement saved in PostgreSQL
+# still points to the right place after a pod is rescheduled.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: datanode, namespace: sd-v2-ch09 }
+spec:
+  serviceName: datanode
+  replicas: 6
+  podManagementPolicy: Parallel
+  selector: { matchLabels: { app: datanode } }
+  template:
+    metadata: { labels: { app: datanode } }
+    spec:
+      # Spread the nodes over machines where possible: two shards of one
+      # chunk on the same machine would be lost together.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector: { matchLabels: { app: datanode } }
+      containers:
+        - name: datanode
+          image: sd-v2-ch09-datanode:latest
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: NODE_ID
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
+          ports: [{ containerPort: 9000 }]
+          readinessProbe:
+            httpGet: { path: /healthz, port: 9000 }
+            periodSeconds: 3
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { memory: 512Mi }
+          volumeMounts: [{ name: data, mountPath: /data }]
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: { requests: { storage: 5Gi } }
+---
+# Headless: every pod gets its own DNS name, datanode-N.datanode.
+apiVersion: v1
+kind: Service
+metadata: { name: datanode, namespace: sd-v2-ch09 }
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true   # a node that is down must still resolve, so the API sees it as down, not unknown
+  selector: { app: datanode }
+  ports: [{ port: 9000 }]
