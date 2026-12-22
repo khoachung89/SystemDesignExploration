@@ -1,0 +1,87 @@
+apiVersion: v1
+kind: Secret
+metadata: { name: pg, namespace: sd-v2-ch07 }
+type: Opaque
+stringData:
+  POSTGRES_USER: hotel
+  POSTGRES_PASSWORD: hotel
+  POSTGRES_DB: hotel
+  # Shard i is pod pg-i, reached through the headless Service "pg".
+  SHARD_URLS: postgresql://hotel:hotel@pg-0.pg:5432/hotel,postgresql://hotel:hotel@pg-1.pg:5432/hotel
+  PAYMENTS_URL: postgresql://hotel:hotel@pg-0.pg:5432/payments
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: pg-init, namespace: sd-v2-ch07 }
+data:
+  10-payments.sql: |
+    CREATE DATABASE payments OWNER hotel;
+---
+apiVersion: v1
+kind: Service
+metadata: { name: pg, namespace: sd-v2-ch07 }
+spec:
+  clusterIP: None
+  selector: { app: pg }
+  ports: [{ name: pg, port: 5432 }]
+---
+# Two pods, two independent databases. They are NOT replicas of each other:
+# pg-0 holds the even hotel ids, pg-1 the odd ones.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: pg, namespace: sd-v2-ch07 }
+spec:
+  serviceName: pg
+  replicas: 2
+  selector: { matchLabels: { app: pg } }
+  template:
+    metadata: { labels: { app: pg } }
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:17-alpine
+          envFrom: [{ secretRef: { name: pg } }]
+          env: [{ name: PGDATA, value: /var/lib/postgresql/data/pgdata }]
+          ports: [{ containerPort: 5432 }]
+          readinessProbe:
+            exec: { command: ["pg_isready", "-U", "hotel"] }
+            periodSeconds: 5
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { memory: 512Mi }
+          volumeMounts:
+            - { name: data, mountPath: /var/lib/postgresql/data }
+            - { name: init, mountPath: /docker-entrypoint-initdb.d }
+      volumes:
+        - name: init
+          configMap: { name: pg-init }
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources: { requests: { storage: 1Gi } }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: redis, namespace: sd-v2-ch07 }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: redis } }
+  template:
+    metadata: { labels: { app: redis } }
+    spec:
+      containers:
+        - name: redis
+          image: redis:7-alpine
+          args: ["--save", "", "--maxmemory", "64mb", "--maxmemory-policy", "allkeys-lru"]
+          ports: [{ containerPort: 6379 }]
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { memory: 128Mi }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: redis, namespace: sd-v2-ch07 }
+spec:
+  selector: { app: redis }
+  ports: [{ port: 6379 }]

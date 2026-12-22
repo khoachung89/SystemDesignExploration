@@ -1,0 +1,24 @@
+{
+  "name": "sd-v2-ch07-reservation",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Chốn Nghỉ reservation service: inventory, idempotent bookings, sharding by hotel",
+  "type": "module",
+  "main": "dist/index.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/index.js",
+    "test": "tsc -p tsconfig.json && node --test dist/*.test.js"
+  },
+  "engines": { "node": ">=22" },
+  "dependencies": {
+    "fastify": "^5.12.10",
+    "ioredis": "^6.2.0",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "@types/pg": "^8.23.1",
+    "typescript": "^5.9.3"
+  }
+}

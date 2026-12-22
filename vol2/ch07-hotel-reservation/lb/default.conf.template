@@ -1,0 +1,50 @@
+# The one door into Chốn Nghỉ. nginx resolves service names again at runtime,
+# so a restarted container with a new IP is still found.
+resolver ${NGINX_LOCAL_RESOLVERS} valid=10s ipv6=off;
+
+upstream web {
+    zone web 64k;
+    server ${WEB_HOST}:3000 resolve;
+}
+upstream reservation {
+    zone reservation 64k;
+    # Two stateless replicas; any of them can serve any request.
+    server ${RESERVATION_HOST}:8080 resolve;
+    keepalive 16;
+}
+upstream payment {
+    zone payment 64k;
+    server ${PAYMENT_HOST}:8090 resolve;
+}
+
+# A guest who keeps hitting "book" is slowed down here, before the database.
+limit_req_zone $binary_remote_addr zone=booking:10m rate=5r/s;
+
+server {
+    listen 80;
+    client_max_body_size 64k;
+
+    location = /api/reservations {
+        limit_req zone=booking burst=10 nodelay;
+        limit_req_status 429;
+        proxy_pass http://reservation;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+    }
+    location /api/ {
+        proxy_pass http://reservation;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_read_timeout 60s;
+    }
+    # Only the lab knobs and counters of the payment service are reachable from
+    # the browser. Charges are made by the reservation service, never directly.
+    location = /api/payments/admin/mode { proxy_pass http://payment/admin/mode; }
+    location = /api/payments/stats      { proxy_pass http://payment/stats; }
+    location /api/payments/             { return 404; }
+
+    location / {
+        proxy_pass http://web;
+        proxy_set_header Host $host;
+    }
+}

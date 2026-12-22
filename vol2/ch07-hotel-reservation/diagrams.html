@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chương 7 · Đặt phòng khách sạn (&quot;Chốn Nghỉ&quot;) · sơ đồ</title>
+<style>
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: #f4f6f8; color: #1f2933; }
+  header { padding: 20px 28px 4px; }
+  header h1 { margin: 0 0 4px; font-size: 1.4rem; }
+  header p { margin: 0; color: #6b7280; font-size: .9rem; }
+  nav { padding: 8px 28px; display: flex; flex-wrap: wrap; gap: 6px; }
+  nav a { font-size: .8rem; background: #fff; border: 1px solid #d1d5db; border-radius: 999px; padding: 3px 10px; color: #1f2933; text-decoration: none; }
+  main { padding: 8px 28px 40px; display: grid; gap: 20px; }
+  .card { background: #fff; border-radius: 10px; box-shadow: 0 1px 3px rgba(0,0,0,.08); overflow: hidden; }
+  .card h2 { font-size: 1rem; margin: 0; padding: 12px 16px; border-bottom: 1px solid #eef0f3; display: flex; justify-content: space-between; align-items: center; }
+  .tools button { border: 1px solid #d1d5db; background: #fff; border-radius: 6px; width: 30px; height: 28px; cursor: pointer; font-size: .95rem; margin-left: 4px; }
+  .tools button:hover { background: #eef2f7; }
+  .stage { height: 520px; cursor: grab; }
+  .stage:active { cursor: grabbing; }
+  .stage svg { width: 100%; height: 100%; max-width: none !important; }
+  .card:fullscreen { display: flex; flex-direction: column; border-radius: 0; }
+  .card:fullscreen .stage { flex: 1; height: auto; }
+  .src { display: none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Chương 7 · Đặt phòng khách sạn (&quot;Chốn Nghỉ&quot;)</h1>
+  <p>Cuộn chuột để phóng to/thu nhỏ, kéo để di chuyển, ⛶ để xem toàn màn hình, ⟲ để về ban đầu. Sinh tự động từ README.md.</p>
+</header>
+<nav><a href="#d1">2. Các thành phần</a><a href="#d2">3. Mô hình dữ liệu</a><a href="#d3">5. Bốn cách giữ phòng khi nhiều người cùng đặt</a><a href="#d4">5. Bốn cách giữ phòng khi nhiều người cùng đặt (2)</a><a href="#d5">7. Bấm hai lần không thành hai đặt phòng</a><a href="#d6">8. Thanh toán: chậm, lỗi và trả lời bị mất</a><a href="#d7">10. Chia shard theo khách sạn</a><a href="#d8">giao diện ở NodePort 30307</a></nav>
+<main>
+<section class="card" id="d1">
+  <h2><span>2. Các thành phần</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart LR
+  u[Trình duyệt] --&gt; lb[nginx lb&lt;br/&gt;giới hạn tốc độ đặt]
+  lb --&gt;|/| web[Next.js web]
+  lb --&gt;|/api| r1[reservation #1&lt;br/&gt;TypeScript]
+  lb --&gt;|/api| r2[reservation #2&lt;br/&gt;TypeScript]
+  r1 --&gt; s0[(PostgreSQL&lt;br/&gt;shard 0: id chẵn)]
+  r1 --&gt; s1[(PostgreSQL&lt;br/&gt;shard 1: id lẻ)]
+  r2 --&gt; s0
+  r2 --&gt; s1
+  r1 --&gt; c[(Redis&lt;br/&gt;bộ nhớ đệm)]
+  r2 --&gt; c
+  r1 --&gt; pay[payment&lt;br/&gt;Python]
+  r2 --&gt; pay
+  pay --&gt; pdb[(CSDL payments)]</pre>
+</section>
+<section class="card" id="d2">
+  <h2><span>3. Mô hình dữ liệu</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">erDiagram
+  hotels ||--o{ room_types : &quot;có&quot;
+  room_types ||--o{ room_inventory : &quot;mỗi đêm một dòng&quot;
+  room_types ||--o{ room_rates : &quot;giá mỗi đêm&quot;
+  room_types ||--o{ reservations : &quot;được đặt&quot;
+  hotels { int id PK
+    text name
+    text city
+    int stars }
+  room_types { int id PK
+    int hotel_id FK
+    text name
+    int capacity }
+  room_inventory { int hotel_id PK
+    int room_type_id PK
+    date night PK
+    int total
+    int reserved
+    int version }
+  room_rates { int room_type_id PK
+    date night PK
+    int price_vnd }
+  reservations { uuid id PK
+    int room_type_id FK
+    date check_in
+    date check_out
+    int rooms
+    text status
+    int pay_attempt }</pre>
+</section>
+<section class="card" id="d3">
+  <h2><span>5. Bốn cách giữ phòng khi nhiều người cùng đặt</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">sequenceDiagram
+  participant A as Khách A
+  participant B as Khách B
+  participant DB as room_inventory (đã bán 10 / tối đa 11)
+  Note over A,DB: Cách &quot;đọc rồi ghi&quot;
+  A-&gt;&gt;DB: SELECT reserved → 10
+  B-&gt;&gt;DB: SELECT reserved → 10
+  A-&gt;&gt;A: 10 + 1 ≤ 11, còn phòng
+  B-&gt;&gt;B: 10 + 1 ≤ 11, còn phòng
+  A-&gt;&gt;DB: UPDATE reserved = reserved + 1 → 11
+  B-&gt;&gt;DB: UPDATE reserved = reserved + 1 → 12 (bán lố)</pre>
+</section>
+<section class="card" id="d4">
+  <h2><span>5. Bốn cách giữ phòng khi nhiều người cùng đặt (2)</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">sequenceDiagram
+  participant A as Khách A
+  participant B as Khách B
+  participant DB as room_inventory (đã bán 10 / tối đa 11)
+  Note over A,DB: Cách &quot;điều kiện trong UPDATE&quot;
+  A-&gt;&gt;DB: UPDATE ... WHERE reserved + 1 ≤ 11
+  B-&gt;&gt;DB: UPDATE ... WHERE reserved + 1 ≤ 11 (chờ dòng bị A giữ)
+  DB--&gt;&gt;A: 1 dòng → giữ được
+  A-&gt;&gt;DB: COMMIT (reserved = 11)
+  DB--&gt;&gt;B: kiểm lại trên bản mới: 12 &gt; 11 → 0 dòng
+  B-&gt;&gt;B: hết phòng, ROLLBACK</pre>
+</section>
+<section class="card" id="d5">
+  <h2><span>7. Bấm hai lần không thành hai đặt phòng</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">sequenceDiagram
+  participant W as Trình duyệt
+  participant R as reservation
+  participant DB as PostgreSQL
+  W-&gt;&gt;W: mở form: id = UUID mới
+  W-&gt;&gt;R: POST /api/reservations {id, ...}
+  W-&gt;&gt;R: POST /api/reservations {id, ...} (bấm lần 2)
+  R-&gt;&gt;DB: BEGIN, INSERT reservations(id) ON CONFLICT DO NOTHING
+  R-&gt;&gt;DB: BEGIN, INSERT cùng id (phải chờ giao dịch 1)
+  R-&gt;&gt;DB: giữ phòng, COMMIT
+  DB--&gt;&gt;R: giao dịch 2: không chèn được, đọc bản đã có
+  R--&gt;&gt;W: 201 Created (lần 1)
+  R--&gt;&gt;W: 200 OK, replayed = true (lần 2)</pre>
+</section>
+<section class="card" id="d6">
+  <h2><span>8. Thanh toán: chậm, lỗi và trả lời bị mất</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">stateDiagram-v2
+  [*] --&gt; pending: giữ phòng
+  pending --&gt; pending: thanh toán chưa rõ (hết giờ / đang xử lý), giữ khoá cũ
+  pending --&gt; pending: bị từ chối, sang lần thử mới
+  pending --&gt; paid: thanh toán thành công
+  pending --&gt; expired: quá hạn giữ phòng và bên thanh toán xác nhận chưa thu
+  pending --&gt; paid: quá hạn nhưng bên thanh toán báo đã thu (đối chiếu)
+  pending --&gt; cancelled: khách huỷ
+  paid --&gt; cancelled: khách huỷ, hoàn tiền
+  expired --&gt; [*]
+  cancelled --&gt; [*]</pre>
+</section>
+<section class="card" id="d7">
+  <h2><span>10. Chia shard theo khách sạn</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart TB
+  q[Yêu cầu có hotel_id] --&gt; f{&quot;hotel_id % 2&quot;}
+  f --&gt;|0| s0[(shard 0&lt;br/&gt;khách sạn 2, 4, 6, 8, 100)]
+  f --&gt;|1| s1[(shard 1&lt;br/&gt;khách sạn 1, 3, 5, 7)]
+  srch[Tìm kiếm theo thành phố] --&gt;|hỏi song song| s0
+  srch --&gt;|hỏi song song| s1
+  look[Tra đặt phòng theo mã] --&gt;|hỏi song song| s0
+  look --&gt; s1</pre>
+</section>
+<section class="card" id="d8">
+  <h2><span>giao diện ở NodePort 30307</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart TB
+  subgraph ns[namespace sd-v2-ch07]
+    lb[lb nginx&lt;br/&gt;NodePort 30307] --&gt; web[web]
+    lb --&gt; res[reservation ×2..6&lt;br/&gt;HPA theo CPU]
+    lb --&gt; pay[payment]
+    res --&gt; pg0[(pg-0&lt;br/&gt;shard 0)]
+    res --&gt; pg1[(pg-1&lt;br/&gt;shard 1)]
+    res --&gt; redis[(redis)]
+    res --&gt; pay
+    pay --&gt; pg0
+  end</pre>
+</section>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/svg-pan-zoom@3.6.2/dist/svg-pan-zoom.min.js"></script>
+<script type="module">
+  import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+  mermaid.initialize({ startOnLoad: false, theme: "default", securityLevel: "strict" });
+  const cards = document.querySelectorAll(".card");
+  for (const [i, card] of cards.entries()) {
+    const stage = card.querySelector(".stage");
+    const code = card.querySelector(".src").textContent;
+    try {
+      const { svg } = await mermaid.render("d" + i, code);
+      stage.innerHTML = svg;
+      const el = stage.querySelector("svg");
+      el.removeAttribute("style");
+      const pz = svgPanZoom(el, { zoomEnabled: true, controlIconsEnabled: false, fit: true, center: true, minZoom: 0.2, maxZoom: 20, zoomScaleSensitivity: 0.3 });
+      const reset = () => { pz.resize(); pz.fit(); pz.center(); };
+      card.querySelector("[data-a=in]").onclick = () => pz.zoomIn();
+      card.querySelector("[data-a=out]").onclick = () => pz.zoomOut();
+      card.querySelector("[data-a=reset]").onclick = reset;
+      card.querySelector("[data-a=full]").onclick = async () => {
+        if (document.fullscreenElement) await document.exitFullscreen();
+        else await card.requestFullscreen();
+      };
+      card.addEventListener("fullscreenchange", () => setTimeout(reset, 50));
+      window.addEventListener("resize", () => pz.resize());
+    } catch (e) {
+      stage.textContent = "Không vẽ được sơ đồ: " + e.message;
+    }
+  }
+</script>
+</body>
+</html>
