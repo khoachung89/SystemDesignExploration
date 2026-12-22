@@ -1,0 +1,49 @@
+# Tập 2, chương 11 · "Cổng Trả": hệ thống thanh toán cho một sàn nhỏ.
+#   docker compose up --build -d   rồi mở http://localhost:3011
+name: sd-v2-ch11
+
+x-psp: &psp-secrets
+  PSP_API_KEY: psp-demo-key
+  PSP_WEBHOOK_SECRET: whsec-chi-de-hoc
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: congtra
+      POSTGRES_PASSWORD: congtra
+      POSTGRES_DB: congtra
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U congtra"]
+      interval: 3s
+      retries: 20
+
+  # Cổng thanh toán giả. Không có thẻ hay tiền thật.
+  psp:
+    build: ./psp
+    environment:
+      <<: *psp-secrets
+      PSP_PUBLIC_URL: http://localhost:3011/psp   # trình duyệt mở trang thanh toán qua nginx
+
+  api:
+    build: ./api
+    environment:
+      <<: *psp-secrets
+      DATABASE_URL: postgresql://congtra:congtra@postgres:5432/congtra
+      PSP_URL: http://psp:9000
+      PUBLIC_URL: http://localhost:3011
+      WEBHOOK_URL: http://api:8080/api/psp/webhook
+    depends_on:
+      postgres: { condition: service_healthy }
+      psp: { condition: service_started }
+    deploy:
+      replicas: 2
+
+  web:
+    build: ./web
+    ports: ["3011:80"]
+    depends_on: [api, psp]
+
+volumes:
+  pgdata:

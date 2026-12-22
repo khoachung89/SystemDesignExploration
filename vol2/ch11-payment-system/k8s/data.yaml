@@ -1,0 +1,45 @@
+apiVersion: v1
+kind: Secret
+metadata: { name: congtra, namespace: sd-v2-ch11 }
+stringData:
+  POSTGRES_PASSWORD: congtra
+  DATABASE_URL: postgresql://congtra:congtra@postgres:5432/congtra
+  PSP_API_KEY: psp-demo-key
+  PSP_WEBHOOK_SECRET: whsec-chi-de-hoc
+---
+# The ledger lives here, so this is the one thing that must not be lost.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: postgres, namespace: sd-v2-ch11 }
+spec:
+  serviceName: postgres
+  replicas: 1
+  selector: { matchLabels: { app: postgres } }
+  template:
+    metadata: { labels: { app: postgres } }
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:17-alpine
+          env:
+            - { name: POSTGRES_USER, value: congtra }
+            - { name: POSTGRES_DB, value: congtra }
+            - { name: POSTGRES_PASSWORD, valueFrom: { secretKeyRef: { name: congtra, key: POSTGRES_PASSWORD } } }
+            - { name: PGDATA, value: /var/lib/postgresql/data/pg }
+          ports: [{ containerPort: 5432 }]
+          readinessProbe:
+            exec: { command: ["pg_isready", "-U", "congtra"] }
+            periodSeconds: 5
+          volumeMounts: [{ name: data, mountPath: /var/lib/postgresql/data }]
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: { requests: { storage: 2Gi } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: postgres, namespace: sd-v2-ch11 }
+spec:
+  selector: { app: postgres }
+  ports: [{ port: 5432 }]

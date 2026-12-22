@@ -1,0 +1,103 @@
+# Stand-in payment provider. It keeps sessions in memory, so it runs as one pod.
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: psp, namespace: sd-v2-ch11 }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: psp } }
+  template:
+    metadata: { labels: { app: psp } }
+    spec:
+      containers:
+        - name: psp
+          image: sd-v2-ch11-psp:latest
+          imagePullPolicy: IfNotPresent
+          env:
+            - { name: PSP_PUBLIC_URL, value: "http://localhost:30311/psp" }
+            - { name: PSP_API_KEY, valueFrom: { secretKeyRef: { name: congtra, key: PSP_API_KEY } } }
+            - { name: PSP_WEBHOOK_SECRET, valueFrom: { secretKeyRef: { name: congtra, key: PSP_WEBHOOK_SECRET } } }
+          ports: [{ containerPort: 9000 }]
+          readinessProbe:
+            httpGet: { path: /healthz, port: 9000 }
+            periodSeconds: 3
+---
+apiVersion: v1
+kind: Service
+metadata: { name: psp, namespace: sd-v2-ch11 }
+spec:
+  selector: { app: psp }
+  ports: [{ port: 9000 }]
+---
+# The API holds no state of its own. Each replica also runs the worker loop;
+# FOR UPDATE SKIP LOCKED keeps them from doing the same row twice.
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: api, namespace: sd-v2-ch11 }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: api } }
+  template:
+    metadata: { labels: { app: api } }
+    spec:
+      containers:
+        - name: api
+          image: sd-v2-ch11-api:latest
+          imagePullPolicy: IfNotPresent
+          env:
+            - { name: DATABASE_URL, valueFrom: { secretKeyRef: { name: congtra, key: DATABASE_URL } } }
+            - { name: PSP_API_KEY, valueFrom: { secretKeyRef: { name: congtra, key: PSP_API_KEY } } }
+            - { name: PSP_WEBHOOK_SECRET, valueFrom: { secretKeyRef: { name: congtra, key: PSP_WEBHOOK_SECRET } } }
+            - { name: PSP_URL, value: "http://psp:9000" }
+            - { name: PUBLIC_URL, value: "http://localhost:30311" }
+            - { name: WEBHOOK_URL, value: "http://api:8080/api/psp/webhook" }
+          ports: [{ containerPort: 8080 }]
+          readinessProbe:
+            httpGet: { path: /api/healthz, port: 8080 }
+            periodSeconds: 3
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits: { memory: 512Mi }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: api, namespace: sd-v2-ch11 }
+spec:
+  selector: { app: api }
+  ports: [{ port: 8080 }]
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: { name: api, namespace: sd-v2-ch11 }
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: api }
+  minReplicas: 2
+  maxReplicas: 8
+  metrics:
+    - type: Resource
+      resource: { name: cpu, target: { type: Utilization, averageUtilization: 60 } }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: web, namespace: sd-v2-ch11 }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: web } }
+  template:
+    metadata: { labels: { app: web } }
+    spec:
+      containers:
+        - name: web
+          image: sd-v2-ch11-web:latest
+          imagePullPolicy: IfNotPresent
+          env:
+            - { name: API_HOST, value: api.sd-v2-ch11.svc.cluster.local }
+            - { name: PSP_HOST, value: psp.sd-v2-ch11.svc.cluster.local }
+          ports: [{ containerPort: 80 }]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: web, namespace: sd-v2-ch11 }
+spec:
+  type: NodePort
+  selector: { app: web }
+  ports: [{ port: 80, nodePort: 30311 }]

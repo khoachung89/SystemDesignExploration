@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chương 11 · Hệ thống thanh toán (&quot;Cổng Trả&quot;) · sơ đồ</title>
+<style>
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: #f4f6f8; color: #1f2933; }
+  header { padding: 20px 28px 4px; }
+  header h1 { margin: 0 0 4px; font-size: 1.4rem; }
+  header p { margin: 0; color: #6b7280; font-size: .9rem; }
+  nav { padding: 8px 28px; display: flex; flex-wrap: wrap; gap: 6px; }
+  nav a { font-size: .8rem; background: #fff; border: 1px solid #d1d5db; border-radius: 999px; padding: 3px 10px; color: #1f2933; text-decoration: none; }
+  main { padding: 8px 28px 40px; display: grid; gap: 20px; }
+  .card { background: #fff; border-radius: 10px; box-shadow: 0 1px 3px rgba(0,0,0,.08); overflow: hidden; }
+  .card h2 { font-size: 1rem; margin: 0; padding: 12px 16px; border-bottom: 1px solid #eef0f3; display: flex; justify-content: space-between; align-items: center; }
+  .tools button { border: 1px solid #d1d5db; background: #fff; border-radius: 6px; width: 30px; height: 28px; cursor: pointer; font-size: .95rem; margin-left: 4px; }
+  .tools button:hover { background: #eef2f7; }
+  .stage { height: 520px; cursor: grab; }
+  .stage:active { cursor: grabbing; }
+  .stage svg { width: 100%; height: 100%; max-width: none !important; }
+  .card:fullscreen { display: flex; flex-direction: column; border-radius: 0; }
+  .card:fullscreen .stage { flex: 1; height: auto; }
+  .src { display: none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Chương 11 · Hệ thống thanh toán (&quot;Cổng Trả&quot;)</h1>
+  <p>Cuộn chuột để phóng to/thu nhỏ, kéo để di chuyển, ⛶ để xem toàn màn hình, ⟲ để về ban đầu. Sinh tự động từ README.md.</p>
+</header>
+<nav><a href="#d1">2. Các thành phần</a><a href="#d2">3. Một lần trả tiền đi qua những đâu</a><a href="#d3">4. Trạng thái của một đơn</a><a href="#d4">5. Chống trùng ở mọi tầng</a><a href="#d5">8. Sổ cái kép</a><a href="#d6">9. Đối soát</a><a href="#d7">giao diện: http://&lt;node-ip&gt;:30311  (cổng thanh toán giả đặt sẵn địa chỉ localhost:30311 để chuyển trình duyệt về)</a></nav>
+<main>
+<section class="card" id="d1">
+  <h2><span>2. Các thành phần</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart LR
+  B[Người mua&lt;br/&gt;trình duyệt] --&gt;|/api| W[web&lt;br/&gt;nginx]
+  B --&gt;|/psp/pay/...| W
+  W --&gt; A1[api #1]
+  W --&gt; A2[api #2]
+  W --&gt;|chỉ trang thanh toán| P[psp&lt;br/&gt;cổng thanh toán giả]
+  A1 &amp; A2 --&gt;|tạo phiên, hỏi trạng thái,&lt;br/&gt;hoàn tiền, tải file quyết toán| P
+  P --&gt;|webhook có chữ ký| A1 &amp; A2
+  A1 &amp; A2 --&gt; PG[(PostgreSQL&lt;br/&gt;đơn, inbox, outbox,&lt;br/&gt;sổ cái, ví, đối soát)]</pre>
+</section>
+<section class="card" id="d2">
+  <h2><span>3. Một lần trả tiền đi qua những đâu</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">sequenceDiagram
+  participant B as Trình duyệt
+  participant A as api
+  participant DB as PostgreSQL
+  participant P as Cổng TT giả
+  participant W as Vòng lặp nền
+  B-&gt;&gt;A: POST /api/checkouts (Idempotency-Key)
+  A-&gt;&gt;DB: lưu đơn trạng thái created
+  A-&gt;&gt;P: POST /v1/sessions (merchant_ref = id đơn)
+  P--&gt;&gt;A: session id, pay_url
+  A-&gt;&gt;DB: đơn sang pending
+  A--&gt;&gt;B: pay_url
+  B-&gt;&gt;P: mở trang thanh toán, chọn kết quả
+  P--&gt;&gt;B: chuyển về /ket-qua/id-đơn
+  P-&gt;&gt;A: webhook payment.succeeded (chữ ký HMAC)
+  A-&gt;&gt;DB: một giao dịch gồm inbox, đơn sang succeeded, outbox
+  A--&gt;&gt;P: 200
+  W-&gt;&gt;DB: lấy dòng outbox (SKIP LOCKED)
+  W-&gt;&gt;DB: một giao dịch gồm bút toán kép, ví người bán, đánh dấu outbox xong</pre>
+</section>
+<section class="card" id="d3">
+  <h2><span>4. Trạng thái của một đơn</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">stateDiagram-v2
+  [*] --&gt; created: lưu đơn
+  created --&gt; pending: cổng TT tạo phiên
+  created --&gt; failed: thử 6 lần đều lỗi
+  pending --&gt; succeeded: payment.succeeded
+  pending --&gt; failed: payment.failed
+  succeeded --&gt; partially_refunded: hoàn một phần
+  succeeded --&gt; refunded: hoàn hết
+  partially_refunded --&gt; partially_refunded: hoàn thêm
+  partially_refunded --&gt; refunded: hoàn nốt</pre>
+</section>
+<section class="card" id="d4">
+  <h2><span>5. Chống trùng ở mọi tầng</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart LR
+  E1[webhook ev_42] --&gt; I{INSERT inbox&lt;br/&gt;ON CONFLICT DO NOTHING}
+  E2[webhook ev_42&lt;br/&gt;gửi lại] --&gt; I
+  I --&gt;|dòng mới| S[đổi trạng thái + outbox]
+  I --&gt;|đã có| D[trả 200, không làm gì]
+  S --&gt; O[outbox] --&gt; L{INSERT ledger_txns&lt;br/&gt;ref = pay:id ON CONFLICT}
+  L --&gt;|mới| P[ghi bút toán + ví]
+  L --&gt;|đã có| N[bỏ qua]</pre>
+</section>
+<section class="card" id="d5">
+  <h2><span>8. Sổ cái kép</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart LR
+  subgraph Thanh toán
+    T1[&quot;Nợ: Cổng TT còn giữ (số tiền − phí)&lt;br/&gt;Nợ: Phí cổng TT&lt;br/&gt;Có: từng người bán (phần − 5%)&lt;br/&gt;Có: Hoa hồng sàn&quot;]
+  end
+  subgraph Hoàn tiền
+    T2[&quot;Nợ: từng người bán, theo tỷ lệ&lt;br/&gt;Nợ: Hoa hồng sàn, theo tỷ lệ&lt;br/&gt;Có: Cổng TT còn giữ (cả số hoàn)&quot;]
+  end
+  subgraph Quyết toán khớp
+    T3[&quot;Nợ: Ngân hàng&lt;br/&gt;Có: Cổng TT còn giữ&quot;]
+  end
+  T1 --&gt; T2 --&gt; T3</pre>
+</section>
+<section class="card" id="d6">
+  <h2><span>9. Đối soát</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart TB
+  F[File quyết toán của cổng TT] --&gt; M{So theo loại + merchant_ref}
+  O[Đơn đã trả và lần hoàn&lt;br/&gt;trong ngày, theo sổ ta] --&gt; M
+  M --&gt;|khớp số tiền và phí| OK[khớp]
+  M --&gt;|họ có, ta có đơn nhưng chưa ghi sổ| X1[Thiếu trong sổ ta]
+  M --&gt;|họ có, ta không biết đơn nào| X2[Giao dịch lạ ở cổng TT]
+  M --&gt;|ta có, họ không có| X3[Thiếu ở cổng TT]
+  M --&gt;|số tiền khác| X4[Lệch số tiền]
+  M --&gt;|phí khác 1,5%| X5[Lệch phí]
+  OK --&gt;|chỉ khi không có vấn đề nào| PO[Ghi nhận tiền về ngân hàng&lt;br/&gt;ref payout:ngày]</pre>
+</section>
+<section class="card" id="d7">
+  <h2><span>giao diện: http://&lt;node-ip&gt;:30311  (cổng thanh toán giả đặt sẵn địa chỉ localhost:30311 để chuyển trình duyệt về)</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart TB
+  subgraph ns[namespace sd-v2-ch11]
+    WEB[Deployment web&lt;br/&gt;NodePort 30311] --&gt; API[Deployment api&lt;br/&gt;2–8 bản, HPA]
+    WEB --&gt;|/psp/pay/| PSP[Deployment psp&lt;br/&gt;1 bản, giữ phiên trong RAM]
+    API --&gt; PSP
+    PSP --&gt;|webhook| API
+    API --&gt; PG[(StatefulSet postgres&lt;br/&gt;PVC 2Gi)]
+    SEC[Secret congtra&lt;br/&gt;khóa API, bí mật webhook] -.-&gt; API &amp; PSP
+  end</pre>
+</section>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/svg-pan-zoom@3.6.2/dist/svg-pan-zoom.min.js"></script>
+<script type="module">
+  import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+  mermaid.initialize({ startOnLoad: false, theme: "default", securityLevel: "strict" });
+  const cards = document.querySelectorAll(".card");
+  for (const [i, card] of cards.entries()) {
+    const stage = card.querySelector(".stage");
+    const code = card.querySelector(".src").textContent;
+    try {
+      const { svg } = await mermaid.render("d" + i, code);
+      stage.innerHTML = svg;
+      const el = stage.querySelector("svg");
+      el.removeAttribute("style");
+      const pz = svgPanZoom(el, { zoomEnabled: true, controlIconsEnabled: false, fit: true, center: true, minZoom: 0.2, maxZoom: 20, zoomScaleSensitivity: 0.3 });
+      const reset = () => { pz.resize(); pz.fit(); pz.center(); };
+      card.querySelector("[data-a=in]").onclick = () => pz.zoomIn();
+      card.querySelector("[data-a=out]").onclick = () => pz.zoomOut();
+      card.querySelector("[data-a=reset]").onclick = reset;
+      card.querySelector("[data-a=full]").onclick = async () => {
+        if (document.fullscreenElement) await document.exitFullscreen();
+        else await card.requestFullscreen();
+      };
+      card.addEventListener("fullscreenchange", () => setTimeout(reset, 50));
+      window.addEventListener("resize", () => pz.resize());
+    } catch (e) {
+      stage.textContent = "Không vẽ được sơ đồ: " + e.message;
+    }
+  }
+</script>
+</body>
+</html>
