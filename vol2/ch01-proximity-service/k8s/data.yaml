@@ -1,0 +1,71 @@
+apiVersion: v1
+kind: Secret
+metadata: { name: quanhday, namespace: sd-v2-ch01 }
+stringData:
+  POSTGRES_USER: quanhday
+  POSTGRES_PASSWORD: quanhday
+  POSTGRES_DB: quanhday
+  DATABASE_URL: postgresql://quanhday:quanhday@postgres:5432/quanhday
+  REDIS_URL: redis://redis:6379/0
+---
+apiVersion: v1
+kind: Service
+metadata: { name: postgres, namespace: sd-v2-ch01 }
+spec:
+  selector: { app: postgres }
+  ports: [{ port: 5432 }]
+---
+# Source of truth for places. Searches never touch it: the LBS replicas only
+# read it once at start-up, then follow the change stream in Redis.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: postgres, namespace: sd-v2-ch01 }
+spec:
+  serviceName: postgres
+  replicas: 1
+  selector: { matchLabels: { app: postgres } }
+  template:
+    metadata: { labels: { app: postgres } }
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:17-alpine
+          envFrom: [{ secretRef: { name: quanhday } }]
+          env: [{ name: PGDATA, value: /var/lib/postgresql/data/pgdata }]
+          ports: [{ containerPort: 5432 }]
+          readinessProbe:
+            exec: { command: ["pg_isready", "-U", "quanhday"] }
+            periodSeconds: 3
+          volumeMounts: [{ name: data, mountPath: /var/lib/postgresql/data }]
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: { requests: { storage: 2Gi } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: redis, namespace: sd-v2-ch01 }
+spec:
+  selector: { app: redis }
+  ports: [{ port: 6379 }]
+---
+# Redis carries the change stream and the place-detail cache. Losing it is
+# safe: every LBS replica reloads from PostgreSQL when its stream breaks.
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: redis, namespace: sd-v2-ch01 }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: redis } }
+  template:
+    metadata: { labels: { app: redis } }
+    spec:
+      containers:
+        - name: redis
+          image: redis:7-alpine
+          args: ["redis-server", "--appendonly", "yes"]
+          ports: [{ containerPort: 6379 }]
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits: { memory: 512Mi }

@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chương 1 · Tìm địa điểm gần (&quot;Quanh Đây&quot;) · sơ đồ</title>
+<style>
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: #f4f6f8; color: #1f2933; }
+  header { padding: 20px 28px 4px; }
+  header h1 { margin: 0 0 4px; font-size: 1.4rem; }
+  header p { margin: 0; color: #6b7280; font-size: .9rem; }
+  nav { padding: 8px 28px; display: flex; flex-wrap: wrap; gap: 6px; }
+  nav a { font-size: .8rem; background: #fff; border: 1px solid #d1d5db; border-radius: 999px; padding: 3px 10px; color: #1f2933; text-decoration: none; }
+  main { padding: 8px 28px 40px; display: grid; gap: 20px; }
+  .card { background: #fff; border-radius: 10px; box-shadow: 0 1px 3px rgba(0,0,0,.08); overflow: hidden; }
+  .card h2 { font-size: 1rem; margin: 0; padding: 12px 16px; border-bottom: 1px solid #eef0f3; display: flex; justify-content: space-between; align-items: center; }
+  .tools button { border: 1px solid #d1d5db; background: #fff; border-radius: 6px; width: 30px; height: 28px; cursor: pointer; font-size: .95rem; margin-left: 4px; }
+  .tools button:hover { background: #eef2f7; }
+  .stage { height: 520px; cursor: grab; }
+  .stage:active { cursor: grabbing; }
+  .stage svg { width: 100%; height: 100%; max-width: none !important; }
+  .card:fullscreen { display: flex; flex-direction: column; border-radius: 0; }
+  .card:fullscreen .stage { flex: 1; height: auto; }
+  .src { display: none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Chương 1 · Tìm địa điểm gần (&quot;Quanh Đây&quot;)</h1>
+  <p>Cuộn chuột để phóng to/thu nhỏ, kéo để di chuyển, ⛶ để xem toàn màn hình, ⟲ để về ban đầu. Sinh tự động từ README.md.</p>
+</header>
+<nav><a href="#d1">3. Kiến trúc</a><a href="#d2">4. Geohash: biến toạ độ thành chuỗi</a><a href="#d3">4. Geohash: biến toạ độ thành chuỗi (2)</a><a href="#d4">5. Quadtree: chia ô theo mật độ</a><a href="#d5">5. Quadtree: chia ô theo mật độ (2)</a><a href="#d6">6. Luồng ghi: outbox và luồng thay đổi</a><a href="#d7">8. Đệm chi tiết địa điểm</a><a href="#d8">9. Mô hình dữ liệu</a><a href="#d9">10. Trên Kubernetes</a></nav>
+<main>
+<section class="card" id="d1">
+  <h2><span>3. Kiến trúc</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart LR
+    U[Trình duyệt&lt;br/&gt;React + canvas] --&gt; N[nginx&lt;br/&gt;web + định tuyến]
+    N -- &quot;/v1/* tìm kiếm&quot; --&gt; L1[LBS replica 1&lt;br/&gt;Rust]
+    N -- &quot;/v1/*&quot; --&gt; L2[LBS replica 2&lt;br/&gt;Rust]
+    N -- &quot;/api/* chi tiết, ghi&quot; --&gt; P[Place service&lt;br/&gt;Python FastAPI]
+    P -- &quot;ghi + outbox&lt;br/&gt;cùng giao dịch&quot; --&gt; DB[(PostgreSQL&lt;br/&gt;nguồn sự thật)]
+    P -- &quot;đệm chi tiết&quot; --&gt; R[(Redis)]
+    P -- &quot;chuyển outbox&lt;br/&gt;XADD places:events&quot; --&gt; R
+    L1 -- &quot;nạp lúc khởi động&quot; --&gt; DB
+    L2 -- &quot;nạp lúc khởi động&quot; --&gt; DB
+    R -- &quot;XREAD luồng thay đổi&quot; --&gt; L1
+    R -- &quot;XREAD&quot; --&gt; L2</pre>
+</section>
+<section class="card" id="d2">
+  <h2><span>4. Geohash: biến toạ độ thành chuỗi</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart TD
+    A[&quot;Toàn cầu&lt;br/&gt;kinh độ -180..180&quot;] --&gt;|&quot;bit 1: kinh độ ≥ 0?&quot;| B[&quot;Nửa đông&quot;]
+    B --&gt;|&quot;bit 2: vĩ độ ≥ 0?&quot;| C[&quot;Đông bắc&quot;]
+    C --&gt;|&quot;... 5 bit&quot;| D[&quot;ký tự 1: w&quot;]
+    D --&gt;|&quot;thêm 5 bit&quot;| E[&quot;w7&quot;]
+    E --&gt; F[&quot;w7e&quot;]
+    F --&gt; G[&quot;w7er (Hà Nội, ô ~39 × 20 km)&quot;]
+    G --&gt; H[&quot;w7er8 (~4,9 × 4,9 km)&quot;]
+    H --&gt; I[&quot;w7er8e (~1,2 × 0,6 km)&quot;]</pre>
+</section>
+<section class="card" id="d3">
+  <h2><span>4. Geohash: biến toạ độ thành chuỗi (2)</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart LR
+    Q[&quot;lat, lng, bán kính&quot;] --&gt; P1[&quot;chọn độ dài&lt;br/&gt;(ô ≥ bán kính)&quot;]
+    P1 --&gt; P2[&quot;mã hoá tâm&lt;br/&gt;vd w7er8e&quot;]
+    P2 --&gt; P3[&quot;thêm 8 ô láng giềng&quot;]
+    P3 --&gt; P4[&quot;gom id trong 9 ô&lt;br/&gt;(HashMap ô → id)&quot;]
+    P4 --&gt; P5[&quot;haversine từng ứng viên&quot;]
+    P5 --&gt; P6[&quot;lọc ≤ bán kính,&lt;br/&gt;sắp, cắt limit&quot;]</pre>
+</section>
+<section class="card" id="d4">
+  <h2><span>5. Quadtree: chia ô theo mật độ</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart TD
+    R[&quot;Gốc: cả vùng&lt;br/&gt;200 000 điểm&quot;] --&gt; NW[&quot;Tây bắc&quot;]
+    R --&gt; NE[&quot;Đông bắc&quot;]
+    R --&gt; SW[&quot;Tây nam&quot;]
+    R --&gt; SE[&quot;Đông nam&quot;]
+    NE --&gt; NE1[&quot;... tách tiếp vì &gt; 100 điểm&quot;]
+    NE1 --&gt; L1[&quot;Lá: 87 điểm&quot;]
+    NE1 --&gt; L2[&quot;Lá: 100 điểm&quot;]
+    NE1 --&gt; L3[&quot;Lá: 12 điểm&quot;]
+    NE1 --&gt; L4[&quot;Lá: 0 điểm&quot;]
+    SW --&gt; L5[&quot;Lá: 64 điểm (vùng thưa, ô to)&quot;]</pre>
+</section>
+<section class="card" id="d5">
+  <h2><span>5. Quadtree: chia ô theo mật độ (2)</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">sequenceDiagram
+    participant Q as Truy vấn
+    participant H as Hàng đợi ưu tiên
+    participant T as Quadtree
+    Q-&gt;&gt;H: đẩy gốc (khoảng cách 0)
+    loop đến khi hàng đợi rỗng
+        H-&gt;&gt;Q: lấy ô gần nhất
+        alt ô xa hơn kết quả thứ k hoặc ngoài bán kính
+            Q-&gt;&gt;Q: dừng
+        else ô là lá
+            Q-&gt;&gt;T: tính khoảng cách từng điểm, giữ k tốt nhất
+        else ô trong
+            Q-&gt;&gt;H: đẩy 4 ô con kèm khoảng cách tới ô
+        end
+    end</pre>
+</section>
+<section class="card" id="d6">
+  <h2><span>6. Luồng ghi: outbox và luồng thay đổi</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">sequenceDiagram
+    participant O as Chủ cửa hàng
+    participant P as Place service
+    participant DB as PostgreSQL
+    participant R as Redis
+    participant L as Mỗi LBS replica
+    O-&gt;&gt;P: PATCH /api/places/42 (toạ độ mới)
+    P-&gt;&gt;DB: BEGIN, UPDATE places, INSERT outbox, COMMIT
+    P-&gt;&gt;R: DEL place:42 (bỏ đệm chi tiết)
+    P--&gt;&gt;O: 200 OK
+    P-&gt;&gt;DB: SELECT outbox ... FOR UPDATE SKIP LOCKED
+    P-&gt;&gt;R: XADD places:events {op, id, lat, lng, ...}
+    P-&gt;&gt;DB: DELETE các dòng outbox đã gửi
+    R--&gt;&gt;L: XREAD trả sự kiện
+    L-&gt;&gt;L: dời id 42 sang ô geohash mới
+    Note over L: quadtree nhận ở lần dựng lại kế tiếp</pre>
+</section>
+<section class="card" id="d7">
+  <h2><span>8. Đệm chi tiết địa điểm</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart LR
+    A[&quot;GET /api/places/42&quot;] --&gt; B{&quot;Redis có&lt;br/&gt;place:42?&quot;}
+    B -- &quot;có (hit)&quot; --&gt; C[&quot;trả ngay&quot;]
+    B -- &quot;không (miss)&quot; --&gt; D[&quot;đọc PostgreSQL&quot;]
+    D --&gt; E[&quot;SET place:42&lt;br/&gt;TTL 300 s&quot;]
+    E --&gt; C
+    W[&quot;PATCH / DELETE 42&quot;] --&gt; X[&quot;DEL place:42&quot;]</pre>
+</section>
+<section class="card" id="d8">
+  <h2><span>9. Mô hình dữ liệu</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">erDiagram
+    places {
+        bigserial id PK
+        text name
+        text category
+        float8 lat
+        float8 lng
+        real rating
+        text address
+        text hours
+        timestamptz updated_at
+    }
+    outbox {
+        bigserial id PK
+        text op &quot;upsert hoặc delete&quot;
+        bigint place_id
+        timestamptz at
+    }
+    places ||--o{ outbox : &quot;mỗi thay đổi&quot;</pre>
+</section>
+<section class="card" id="d9">
+  <h2><span>10. Trên Kubernetes</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart TB
+    I[Ingress&lt;br/&gt;quanhday.localtest.me] --&gt; W[web ×2&lt;br/&gt;nginx + React]
+    W --&gt; SL[Service lbs]
+    W --&gt; SP[Service places]
+    SL --&gt; L[&quot;lbs ×3..12&lt;br/&gt;HPA theo CPU 60%&quot;]
+    SP --&gt; P[places ×2]
+    P --&gt; PG[(postgres&lt;br/&gt;StatefulSet + PVC)]
+    P --&gt; RD[(redis)]
+    L --&gt; PG
+    L --&gt; RD</pre>
+</section>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/svg-pan-zoom@3.6.2/dist/svg-pan-zoom.min.js"></script>
+<script type="module">
+  import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+  mermaid.initialize({ startOnLoad: false, theme: "default", securityLevel: "strict" });
+  const cards = document.querySelectorAll(".card");
+  for (const [i, card] of cards.entries()) {
+    const stage = card.querySelector(".stage");
+    const code = card.querySelector(".src").textContent;
+    try {
+      const { svg } = await mermaid.render("d" + i, code);
+      stage.innerHTML = svg;
+      const el = stage.querySelector("svg");
+      el.removeAttribute("style");
+      const pz = svgPanZoom(el, { zoomEnabled: true, controlIconsEnabled: false, fit: true, center: true, minZoom: 0.2, maxZoom: 20, zoomScaleSensitivity: 0.3 });
+      const reset = () => { pz.resize(); pz.fit(); pz.center(); };
+      card.querySelector("[data-a=in]").onclick = () => pz.zoomIn();
+      card.querySelector("[data-a=out]").onclick = () => pz.zoomOut();
+      card.querySelector("[data-a=reset]").onclick = reset;
+      card.querySelector("[data-a=full]").onclick = async () => {
+        if (document.fullscreenElement) await document.exitFullscreen();
+        else await card.requestFullscreen();
+      };
+      card.addEventListener("fullscreenchange", () => setTimeout(reset, 50));
+      window.addEventListener("resize", () => pz.resize());
+    } catch (e) {
+      stage.textContent = "Không vẽ được sơ đồ: " + e.message;
+    }
+  }
+</script>
+</body>
+</html>

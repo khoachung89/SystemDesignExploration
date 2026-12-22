@@ -1,0 +1,41 @@
+# One nginx serves the React app and routes the two backends:
+#   /api/   place service (Python): place details, owners add/edit/delete,
+#           and the plain-SQL search used for comparison
+#   /v1/    location service (Rust): nearby search, density, quadtree view
+# Reads (/v1) and writes (/api) go to different services so each scales on
+# its own: search traffic is far heavier than owners editing their places.
+
+upstream places {
+    zone places 64k;
+    server ${PLACES_HOST}:8000 resolve;
+}
+upstream lbs {
+    zone lbs 64k;
+    server ${LBS_HOST}:8080 resolve;
+}
+
+server {
+    listen 80;
+    resolver ${NGINX_LOCAL_RESOLVERS} valid=5s ipv6=off;
+    root /usr/share/nginx/html;
+
+    location / {
+        try_files $uri /index.html;
+    }
+
+    location /api/ {
+        proxy_pass http://places;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_read_timeout 30s;
+    }
+
+    location /v1/ {
+        proxy_pass http://lbs;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_read_timeout 10s;
+        # Which replica answered, so you can watch the load balancer spread calls.
+        add_header X-Upstream $upstream_addr always;
+    }
+}

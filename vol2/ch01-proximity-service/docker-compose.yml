@@ -1,0 +1,59 @@
+# Tập 2, chương 1: dịch vụ tìm địa điểm gần ("Quanh Đây").
+# `docker compose up --build -d`, then open http://localhost:3000.
+# The place service seeds 200,000 synthetic places on first start (about 10 s).
+name: sd-v2-ch01
+
+x-data-env: &data-env
+  DATABASE_URL: postgresql://quanhday:quanhday@db:5432/quanhday
+  REDIS_URL: redis://redis:6379/0
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment: { POSTGRES_USER: quanhday, POSTGRES_PASSWORD: quanhday, POSTGRES_DB: quanhday }
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U quanhday"], interval: 2s, timeout: 3s, retries: 30 }
+
+  # Change stream (places:events) from the place service to every LBS replica,
+  # and the cache for place details.
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    healthcheck: { test: ["CMD", "redis-cli", "ping"], interval: 2s, timeout: 3s, retries: 30 }
+
+  # Writes and details (Python/FastAPI). Owns the database schema and the seed.
+  places:
+    build: ./places
+    environment:
+      <<: *data-env
+      SEED_COUNT: "200000"
+    depends_on:
+      db: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"]
+      interval: 3s
+      timeout: 3s
+      retries: 60
+
+  # Location-based service (Rust): read-only, the whole index in memory.
+  # Stateless, so scale it like any web tier: --scale lbs=4
+  lbs:
+    build: ./lbs
+    environment:
+      <<: *data-env
+      QT_REBUILD_S: "10"
+    deploy: { replicas: 2 }
+    depends_on:
+      places: { condition: service_healthy }
+    healthcheck: { test: ["CMD", "curl", "-fs", "http://localhost:8080/healthz"], interval: 3s, timeout: 3s, retries: 60 }
+
+  web:
+    build: ./web
+    ports: ["3000:80"]
+    depends_on:
+      lbs: { condition: service_healthy }
+      places: { condition: service_healthy }
+
+volumes:
+  pgdata:

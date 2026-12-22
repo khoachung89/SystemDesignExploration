@@ -50,7 +50,7 @@ python3 tools/build_diagrams_html.py vol1/<thư-mục-chương>/README.md
 
 | # | Chủ đề | Trạng thái |
 |---|---|---|
-| 1 | Proximity service | ⏳ |
+| 1 | [Tìm địa điểm gần: geohash và quadtree](vol2/ch01-proximity-service/) · Rust/axum (chỉ mục trong RAM), Python FastAPI + outbox, PostgreSQL, Redis Stream + đệm, React canvas, nginx, k8s HPA | ✅ Xong |
 | 2 | Nearby friends | ⏳ |
 | 3 | Google Maps | ⏳ |
 | 4 | Distributed message queue | ⏳ |
