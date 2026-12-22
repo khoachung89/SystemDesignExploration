@@ -1,0 +1,115 @@
+apiVersion: v1
+kind: Secret
+metadata: { name: ruong, namespace: sd-ch15 }
+stringData:
+  POSTGRES_USER: ruong
+  POSTGRES_PASSWORD: ruong
+  POSTGRES_DB: ruong
+  DATABASE_URL: postgres://ruong:ruong@postgres:5432/ruong
+  REDIS_URL: redis://redis:6379
+  BLOCKSTORE_URL: http://blockstore:9100
+  SIGNING_SECRET: change-me-blocks
+  TOKEN_SECRET: change-me-tokens
+---
+apiVersion: v1
+kind: Service
+metadata: { name: postgres, namespace: sd-ch15 }
+spec:
+  selector: { app: postgres }
+  ports: [{ port: 5432 }]
+---
+# Metadata: files, versions (block lists) and the change journal.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: postgres, namespace: sd-ch15 }
+spec:
+  serviceName: postgres
+  replicas: 1
+  selector: { matchLabels: { app: postgres } }
+  template:
+    metadata: { labels: { app: postgres } }
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:17-alpine
+          envFrom: [{ secretRef: { name: ruong } }]
+          env: [{ name: PGDATA, value: /var/lib/postgresql/data/pgdata }]
+          ports: [{ containerPort: 5432 }]
+          readinessProbe:
+            exec: { command: ["pg_isready", "-U", "ruong"] }
+            periodSeconds: 3
+          volumeMounts: [{ name: data, mountPath: /var/lib/postgresql/data }]
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: { requests: { storage: 1Gi } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: redis, namespace: sd-ch15 }
+spec:
+  selector: { app: redis }
+  ports: [{ port: 6379 }]
+---
+# Redis only carries "something changed for user X" between API replicas.
+# Losing it costs at most one long-poll timeout; nothing is stored there.
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: redis, namespace: sd-ch15 }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: redis } }
+  template:
+    metadata: { labels: { app: redis } }
+    spec:
+      containers:
+        - name: redis
+          image: redis:7-alpine
+          args: ["--save", ""]
+          ports: [{ containerPort: 6379 }]
+          readinessProbe:
+            exec: { command: ["redis-cli", "ping"] }
+            periodSeconds: 3
+---
+apiVersion: v1
+kind: Service
+metadata: { name: blockstore, namespace: sd-ch15 }
+spec:
+  selector: { app: blockstore }
+  ports: [{ port: 9100 }]
+---
+# Block bytes. One replica with a volume here; a real service spreads blocks
+# over many nodes or uses an object store, and replicates each block.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: blockstore, namespace: sd-ch15 }
+spec:
+  serviceName: blockstore
+  replicas: 1
+  selector: { matchLabels: { app: blockstore } }
+  template:
+    metadata: { labels: { app: blockstore } }
+    spec:
+      securityContext: { fsGroup: 10001 }
+      containers:
+        - name: blockstore
+          image: sd-ch15-blockstore:dev
+          imagePullPolicy: IfNotPresent
+          env:
+            - { name: DATA_DIR, value: /data }
+            - name: SIGNING_SECRET
+              valueFrom: { secretKeyRef: { name: ruong, key: SIGNING_SECRET } }
+          ports: [{ containerPort: 9100 }]
+          readinessProbe:
+            httpGet: { path: /healthz, port: 9100 }
+            periodSeconds: 3
+          resources:
+            requests: { cpu: 100m, memory: 64Mi }
+            limits: { memory: 256Mi }
+          volumeMounts: [{ name: blocks, mountPath: /data }]
+  volumeClaimTemplates:
+    - metadata: { name: blocks }
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: { requests: { storage: 5Gi } }

@@ -43,7 +43,8 @@ python3 tools/build_diagrams_html.py vol1/<thư-mục-chương>/README.md
 | 12 | [Hệ thống chat](vol1/ch12-chat-system/) | Rust (axum, WebSocket), Redis pub/sub, PostgreSQL, React, nginx, k8s StatefulSet | ✅ Xong |
 | 13 | [Gợi ý tìm kiếm (autocomplete)](vol1/ch13-search-autocomplete/) | Go trie (shard + gateway, chỉ thư viện chuẩn), Python FastAPI, Redis Streams, PostgreSQL, React, nginx, k8s StatefulSet | ✅ Xong |
 | 14 | [Chia sẻ video](vol1/ch14-video-sharing/) | Go (kho file kiểu S3, upload nối tiếp), Python FastAPI + ffmpeg (HLS 3 mức), Redis Streams, PostgreSQL, React + hls.js, nginx làm CDN, k8s HPA | ✅ Xong |
-| 15 | Google Drive | | ⏳ |
+| 15 | [Lưu trữ và đồng bộ file](vol1/ch15-file-sync/) | Go (kho block theo SHA-256, nén gzip), Node.js/TypeScript Fastify + client đồng bộ thư mục, cắt chunk theo nội dung, PostgreSQL, Redis pub/sub + long poll, React, nginx, k8s HPA | ✅ Xong |
+| 16 | Bài học cuối sách | Chương tổng kết, không có hệ thống để dựng nên không có project riêng | — |
 
 ### Volume 2
 

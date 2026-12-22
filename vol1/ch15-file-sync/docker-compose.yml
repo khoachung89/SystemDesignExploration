@@ -1,0 +1,71 @@
+# Rương: file storage and sync (Vol 1, chapter 15)
+#   docker compose up --build -d          → http://localhost:3000
+#   docker compose --profile sync up -d   → also two sync clients on ./demo-sync/
+x-api-env: &api-env
+  DATABASE_URL: postgres://ruong:ruong@db:5432/ruong
+  REDIS_URL: redis://redis:6379
+  BLOCKSTORE_URL: http://blockstore:9100
+  SIGNING_SECRET: change-me-blocks
+  TOKEN_SECRET: change-me-tokens
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment: { POSTGRES_USER: ruong, POSTGRES_PASSWORD: ruong, POSTGRES_DB: ruong }
+    volumes: [db:/var/lib/postgresql/data]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U ruong"], interval: 3s, retries: 20 }
+
+  redis:
+    image: redis:7-alpine
+    healthcheck: { test: ["CMD", "redis-cli", "ping"], interval: 3s, retries: 20 }
+
+  blockstore:
+    build: ./blockstore
+    environment: { SIGNING_SECRET: change-me-blocks, DATA_DIR: /data }
+    volumes: [blocks:/data]
+    healthcheck: { test: ["CMD", "wget", "-qO-", "http://localhost:9100/healthz"], interval: 3s, retries: 20 }
+
+  api:
+    build: ./api
+    environment: *api-env
+    deploy: { replicas: 2 }
+    depends_on:
+      db: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      blockstore: { condition: service_healthy }
+
+  gc:
+    build: ./api
+    environment:
+      <<: *api-env
+      ROLE: gc
+      GC_EVERY_S: "60"
+      GC_GRACE_S: "120"
+    depends_on:
+      db: { condition: service_healthy }
+      blockstore: { condition: service_healthy }
+
+  web:
+    build: ./web
+    ports: ["3000:80"]
+    depends_on: [api, blockstore]
+
+  # Two "computers" syncing their own folders, to watch changes move.
+  sync-may-1:
+    profiles: [sync]
+    build: ./api
+    command: ["node", "dist/sync.js", "--server", "http://web", "--user", "an", "--dir", "/sync", "--device", "may-1"]
+    volumes: ["./demo-sync/may-1:/sync"]
+    user: root
+    depends_on: [web]
+  sync-may-2:
+    profiles: [sync]
+    build: ./api
+    command: ["node", "dist/sync.js", "--server", "http://web", "--user", "an", "--dir", "/sync", "--device", "may-2"]
+    volumes: ["./demo-sync/may-2:/sync"]
+    user: root
+    depends_on: [web]
+
+volumes:
+  db:
+  blocks:
