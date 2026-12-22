@@ -40,7 +40,7 @@ python3 tools/build_diagrams_html.py vol1/<thư-mục-chương>/README.md
 | 9 | [Web crawler](vol1/ch09-web-crawler/) | Python asyncio crawler × N · frontier theo host trong Redis (Lua, hạn thuê) · Bloom filter · robots.txt + Crawl-delay · chuẩn hoá URL · chống trùng nội dung · bẫy crawler · internet giả bằng Go · FastAPI · React · PostgreSQL · K8s (HPA) | ✅ Xong |
 | 10 | [Hệ thống thông báo](vol1/ch10-notification-system/) | Node.js/TS Fastify (API + worker cùng image) · Redis Streams theo kênh, hẹn giờ và thử lại bằng ZSET + Lua, hàng đợi lỗi · chống trùng hai đầu (idempotency key) · giới hạn tần suất và tự giới hạn tốc độ · nhà cung cấp giả bằng Go · React · PostgreSQL · K8s (worker tách theo kênh, HPA) | ✅ Xong |
 | 11 | [News feed](vol1/ch11-news-feed/) | Python/FastAPI (API + fanout worker cùng image) · đẩy / kéo / lai chuyển được khi chạy · Redis ZSET làm feed cache, Stream chia job fanout · PostgreSQL · React · nginx cân bằng tải · K8s (HPA cho API và worker) | ✅ Xong |
-| 12 | Chat | | ⏳ |
+| 12 | [Hệ thống chat](vol1/ch12-chat-system/) | Rust (axum, WebSocket), Redis pub/sub, PostgreSQL, React, nginx, k8s StatefulSet | ✅ Xong |
 | 13 | Gợi ý tìm kiếm (autocomplete) | | ⏳ |
 | 14 | YouTube | | ⏳ |
 | 15 | Google Drive | | ⏳ |

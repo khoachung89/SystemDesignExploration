@@ -1,0 +1,81 @@
+# Chương 12: hệ thống chat.
+#   docker compose up --build -d              → UI ở http://localhost:3000
+#   docker compose stop chat-2                → client trên chat-2 tự chuyển sang chat-1
+#   docker compose --profile tools run --rm loadgen load http://web 300 10 20
+name: sd-ch12-chat
+
+x-chat: &chat
+  build: ./server
+  environment: &chat-env
+    REDIS_URL: redis://redis:6379
+    DATABASE_URL: postgresql://chat:chat@db:5432/chat
+    TOKEN_SECRET: change-me-in-real-life
+    LOAD_USERS: "300"
+  # both servers also answer to "chat", so nginx can spread /api across them
+  networks:
+    default:
+      aliases: [chat]
+  healthcheck:
+    test: ["CMD", "curl", "-fs", "http://localhost:8080/healthz"]
+    interval: 3s
+    retries: 40
+  stop_grace_period: 10s
+  depends_on:
+    db: { condition: service_healthy }
+    redis: { condition: service_healthy }
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: chat
+      POSTGRES_PASSWORD: chat
+      POSTGRES_DB: chat
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U chat"]
+      interval: 2s
+      retries: 30
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      retries: 30
+
+  # Each chat server has its own name (= SERVER_ID) because a WebSocket must
+  # reach the exact server that discovery picked: nginx routes /ws/chat-1 to
+  # host chat-1. To add a third one, copy this block as chat-3.
+  chat-1:
+    <<: *chat
+    environment:
+      <<: *chat-env
+      SERVER_ID: chat-1
+
+  chat-2:
+    <<: *chat
+    environment:
+      <<: *chat-env
+      SERVER_ID: chat-2
+
+  web:
+    build: ./web
+    environment:
+      API_HOST: chat
+      CHAT_SUFFIX: ""
+    ports: ["3000:80"]
+    depends_on:
+      chat-1: { condition: service_healthy }
+      chat-2: { condition: service_healthy }
+
+  # test client: check | load | failover (see README)
+  loadgen:
+    profiles: [tools]
+    build: ./server
+    entrypoint: ["loadgen"]
+    command: ["check", "http://web"]
+    depends_on: [web]
+
+volumes:
+  pgdata:

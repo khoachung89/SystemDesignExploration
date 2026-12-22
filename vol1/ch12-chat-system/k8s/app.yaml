@@ -1,0 +1,101 @@
+# Chat servers run as a StatefulSet so each pod has a stable name (chat-0,
+# chat-1, ...) and a stable DNS name through the headless Service below:
+# chat-0.chat.sd-ch12.svc.cluster.local. The pod name is the SERVER_ID that
+# discovery hands out, and nginx turns /ws/chat-0 into that DNS name.
+apiVersion: v1
+kind: Service
+metadata: { name: chat, namespace: sd-ch12 }
+spec:
+  clusterIP: None
+  selector: { app: chat }
+  ports: [{ name: http, port: 8080 }]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: chat, namespace: sd-ch12 }
+spec:
+  serviceName: chat
+  replicas: 3
+  podManagementPolicy: Parallel
+  selector: { matchLabels: { app: chat } }
+  template:
+    metadata: { labels: { app: chat } }
+    spec:
+      terminationGracePeriodSeconds: 15
+      containers:
+        - name: chat
+          image: sd-ch12-chat-server:latest
+          imagePullPolicy: IfNotPresent
+          envFrom: [{ secretRef: { name: chat } }]
+          env:
+            - name: SERVER_ID
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
+            - name: LOAD_USERS
+              value: "300"
+          ports: [{ containerPort: 8080, name: http }]
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 3
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 10
+          resources:
+            requests: { cpu: 100m, memory: 64Mi }
+            limits: { memory: 256Mi }
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: { name: chat, namespace: sd-ch12 }
+spec:
+  # during node drains, only one chat server goes away at a time, so its
+  # clients always have somewhere to reconnect
+  maxUnavailable: 1
+  selector: { matchLabels: { app: chat } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: web, namespace: sd-ch12 }
+spec:
+  selector: { app: web }
+  ports: [{ port: 80 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: web, namespace: sd-ch12 }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: web } }
+  template:
+    metadata: { labels: { app: web } }
+    spec:
+      containers:
+        - name: web
+          image: sd-ch12-chat-web:latest
+          imagePullPolicy: IfNotPresent
+          env:
+            # nginx's resolver does not use resolv.conf search domains: give full names
+            - { name: API_HOST, value: chat.sd-ch12.svc.cluster.local }
+            - { name: CHAT_SUFFIX, value: .chat.sd-ch12.svc.cluster.local }
+          ports: [{ containerPort: 80 }]
+          readinessProbe:
+            httpGet: { path: /, port: 80 }
+            periodSeconds: 5
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: web
+  namespace: sd-ch12
+  annotations:
+    # WebSockets stay open for a long time; the default 60 s would cut idle chats
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: chat.localtest.me
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: { service: { name: web, port: { number: 80 } } }
