@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chương 9 · Web crawler · sơ đồ</title>
+<style>
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: #f4f6f8; color: #1f2933; }
+  header { padding: 20px 28px 4px; }
+  header h1 { margin: 0 0 4px; font-size: 1.4rem; }
+  header p { margin: 0; color: #6b7280; font-size: .9rem; }
+  nav { padding: 8px 28px; display: flex; flex-wrap: wrap; gap: 6px; }
+  nav a { font-size: .8rem; background: #fff; border: 1px solid #d1d5db; border-radius: 999px; padding: 3px 10px; color: #1f2933; text-decoration: none; }
+  main { padding: 8px 28px 40px; display: grid; gap: 20px; }
+  .card { background: #fff; border-radius: 10px; box-shadow: 0 1px 3px rgba(0,0,0,.08); overflow: hidden; }
+  .card h2 { font-size: 1rem; margin: 0; padding: 12px 16px; border-bottom: 1px solid #eef0f3; display: flex; justify-content: space-between; align-items: center; }
+  .tools button { border: 1px solid #d1d5db; background: #fff; border-radius: 6px; width: 30px; height: 28px; cursor: pointer; font-size: .95rem; margin-left: 4px; }
+  .tools button:hover { background: #eef2f7; }
+  .stage { height: 520px; cursor: grab; }
+  .stage:active { cursor: grabbing; }
+  .stage svg { width: 100%; height: 100%; max-width: none !important; }
+  .card:fullscreen { display: flex; flex-direction: column; border-radius: 0; }
+  .card:fullscreen .stage { flex: 1; height: auto; }
+  .src { display: none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Chương 9 · Web crawler</h1>
+  <p>Cuộn chuột để phóng to/thu nhỏ, kéo để di chuyển, ⛶ để xem toàn màn hình, ⟲ để về ban đầu. Sinh tự động từ README.md.</p>
+</header>
+<nav><a href="#d1">3. Kiến trúc</a><a href="#d2">4. Vòng đời của một URL</a><a href="#d3">5. Frontier: hàng đợi theo host</a><a href="#d4">6. Lịch sự với website</a><a href="#d5">8. Bloom filter: &quot;đã thấy URL này chưa?&quot;</a><a href="#d6">12. Mô hình dữ liệu</a><a href="#d7">13. Mở rộng và chịu lỗi</a></nav>
+<main>
+<section class="card" id="d1">
+  <h2><span>3. Kiến trúc</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart LR
+    UI[&quot;Web UI&lt;br/&gt;React + nginx :3000&quot;] --&gt;|/api| API[&quot;API điều khiển&lt;br/&gt;FastAPI :8000&quot;]
+    API --&gt; R[(&quot;Redis&lt;br/&gt;frontier · Bloom · robots cache&lt;br/&gt;cấu hình · số liệu&quot;)]
+    API --&gt; PG[(&quot;PostgreSQL&lt;br/&gt;pages · contents · links&quot;)]
+    subgraph Crawlers[&quot;Crawler × N (Python asyncio)&quot;]
+        C1[&quot;crawler-1&lt;br/&gt;6 task&quot;]
+        C2[&quot;crawler-2&lt;br/&gt;6 task&quot;]
+    end
+    C1 &amp; C2 &lt;--&gt; R
+    C1 &amp; C2 --&gt; PG
+    C1 &amp; C2 --&gt;|HTTP| FW[&quot;fakeweb (Go)&lt;br/&gt;news · shop · blog · mirror · slow · trap&quot;]
+    API -.-&gt;|/__stats| FW</pre>
+</section>
+<section class="card" id="d2">
+  <h2><span>4. Vòng đời của một URL</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart TD
+    L[&quot;Link tìm thấy trong trang&quot;] --&gt; N[&quot;Chuẩn hoá URL&quot;]
+    N --&gt;|không hợp lệ| X1[&quot;bỏ&quot;]
+    N --&gt; B{&quot;Bloom filter:&lt;br/&gt;đã thấy?&quot;}
+    B --&gt;|có lẽ đã thấy| X2[&quot;bỏ (seen_before)&quot;]
+    B --&gt;|chắc chắn chưa| D{&quot;độ sâu ≤ max_depth?&lt;br/&gt;host chưa vượt max_pages_per_host?&quot;}
+    D --&gt;|không| X3[&quot;bỏ (bẫy / quá sâu)&quot;]
+    D --&gt;|có| F[&quot;Vào frontier: q:&amp;lt;host&amp;gt;&quot;]
+    F --&gt; T[&quot;Crawler nhận host khi tới giờ&quot;]
+    T --&gt; RB{&quot;robots.txt cho phép?&quot;}
+    RB --&gt;|không| O1[&quot;ghi: robots&quot;]
+    RB --&gt;|có| G[&quot;GET, giới hạn thời gian và dung lượng&quot;]
+    G --&gt;|3xx| O2[&quot;ghi: redirect&lt;br/&gt;đích quay lại bước chuẩn hoá&quot;]
+    G --&gt;|lỗi / 5xx| O3[&quot;ghi: error&quot;]
+    G --&gt;|không phải HTML| O4[&quot;ghi: not_html&quot;]
+    G --&gt;|HTML| H{&quot;SHA-256 nội dung&lt;br/&gt;đã có?&quot;}
+    H --&gt;|có| O5[&quot;ghi: duplicate, trỏ tới bản gốc&quot;]
+    H --&gt;|chưa| O6[&quot;ghi: stored&lt;br/&gt;rút link → quay lại đầu&quot;]</pre>
+</section>
+<section class="card" id="d3">
+  <h2><span>5. Frontier: hàng đợi theo host</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart LR
+    subgraph Redis
+        Q1[&quot;q:news.test&lt;br/&gt;(list URL)&quot;]
+        Q2[&quot;q:shop.test&quot;]
+        Q3[&quot;q:slow.test&quot;]
+        Z[&quot;hosts:ready (ZSET)&lt;br/&gt;news.test → 10:00:00.200&lt;br/&gt;shop.test → 10:00:00.150&lt;br/&gt;slow.test → 10:00:01.000&quot;]
+        BZ[&quot;hosts:busy (HASH)&lt;br/&gt;host → crawler, hạn thuê&quot;]
+    end
+    W[&quot;crawler&quot;] --&gt;|&quot;TAKE (Lua): host có điểm ≤ bây giờ,&lt;br/&gt;chuyển sang busy, lấy 1 URL&quot;| Z
+    W --&gt;|&quot;RELEASE (Lua): điểm = bây giờ + delay&quot;| Z</pre>
+</section>
+<section class="card" id="d4">
+  <h2><span>6. Lịch sự với website</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">sequenceDiagram
+    participant C as crawler
+    participant R as Redis
+    participant S as slow.test
+    C-&gt;&gt;R: TAKE → slow.test, /page/0
+    C-&gt;&gt;R: robots:slow.test có trong cache?
+    R--&gt;&gt;C: chưa
+    C-&gt;&gt;S: GET /robots.txt
+    S--&gt;&gt;C: Crawl-delay: 1
+    C-&gt;&gt;R: lưu robots:slow.test (1 giờ)
+    Note over C: vừa gọi host xong, chờ 1 s trước trang đầu
+    C-&gt;&gt;S: GET /page/0
+    S--&gt;&gt;C: 200 (sau 400 ms)
+    C-&gt;&gt;R: RELEASE slow.test, sẵn sàng lúc now + 1000 ms
+    Note over R: trong 1 s đó, crawler khác nhận host khác</pre>
+</section>
+<section class="card" id="d5">
+  <h2><span>8. Bloom filter: &quot;đã thấy URL này chưa?&quot;</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart LR
+    U[&quot;http://news.test/article/7&quot;] --&gt; H[&quot;blake2b → h1, h2&quot;]
+    H --&gt; P[&quot;k = 7 vị trí:&lt;br/&gt;(h1 + i·h2) mod m&quot;]
+    P --&gt; BM[&quot;Redis bitmap seen:bloom&lt;br/&gt;m = 2²⁴ bit = 2 MB&quot;]
+    BM --&gt;|&quot;cả 7 bit đều 1&quot;| Y[&quot;có lẽ đã thấy → bỏ&quot;]
+    BM --&gt;|&quot;có ít nhất 1 bit 0&quot;| N[&quot;chắc chắn chưa thấy → bật 7 bit, đưa vào frontier&quot;]</pre>
+</section>
+<section class="card" id="d6">
+  <h2><span>12. Mô hình dữ liệu</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">erDiagram
+    pages {
+        text url PK
+        text host
+        int depth
+        int status
+        text outcome &quot;stored, duplicate, robots, redirect, error, not_html, too_big, trap&quot;
+        text title
+        text content_hash FK
+        text duplicate_of
+        int links_found
+        int bytes
+        int fetch_ms
+        text worker
+        timestamptz fetched_at
+    }
+    contents {
+        text content_hash PK
+        text first_url
+        text body &quot;chữ đã tách khỏi HTML&quot;
+    }
+    links {
+        text src FK
+        text dst
+    }
+    pages ||--o| contents : &quot;content_hash&quot;
+    pages ||--o{ links : &quot;src&quot;</pre>
+</section>
+<section class="card" id="d7">
+  <h2><span>13. Mở rộng và chịu lỗi</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart TB
+    subgraph K8s[&quot;Kubernetes · namespace sd-ch09&quot;]
+        ING[&quot;Ingress&lt;br/&gt;crawler.localtest.me&quot;] --&gt; WEB[&quot;web (nginx)&quot;]
+        WEB --&gt; API[&quot;api&quot;]
+        HPA[&quot;HPA 2–8 theo CPU&quot;] -.-&gt; CR[&quot;crawler Deployment&quot;]
+        CR --&gt; RS[(&quot;redis StatefulSet&quot;)]
+        CR --&gt; PS[(&quot;postgres StatefulSet&quot;)]
+        CR --&gt; FWS[&quot;fakeweb Service&quot;]
+        API --&gt; RS
+        API --&gt; PS
+    end</pre>
+</section>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/svg-pan-zoom@3.6.2/dist/svg-pan-zoom.min.js"></script>
+<script type="module">
+  import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+  mermaid.initialize({ startOnLoad: false, theme: "default", securityLevel: "strict" });
+  const cards = document.querySelectorAll(".card");
+  for (const [i, card] of cards.entries()) {
+    const stage = card.querySelector(".stage");
+    const code = card.querySelector(".src").textContent;
+    try {
+      const { svg } = await mermaid.render("d" + i, code);
+      stage.innerHTML = svg;
+      const el = stage.querySelector("svg");
+      el.removeAttribute("style");
+      const pz = svgPanZoom(el, { zoomEnabled: true, controlIconsEnabled: false, fit: true, center: true, minZoom: 0.2, maxZoom: 20, zoomScaleSensitivity: 0.3 });
+      const reset = () => { pz.resize(); pz.fit(); pz.center(); };
+      card.querySelector("[data-a=in]").onclick = () => pz.zoomIn();
+      card.querySelector("[data-a=out]").onclick = () => pz.zoomOut();
+      card.querySelector("[data-a=reset]").onclick = reset;
+      card.querySelector("[data-a=full]").onclick = async () => {
+        if (document.fullscreenElement) await document.exitFullscreen();
+        else await card.requestFullscreen();
+      };
+      card.addEventListener("fullscreenchange", () => setTimeout(reset, 50));
+      window.addEventListener("resize", () => pz.resize());
+    } catch (e) {
+      stage.textContent = "Không vẽ được sơ đồ: " + e.message;
+    }
+  }
+</script>
+</body>
+</html>

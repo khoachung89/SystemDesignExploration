@@ -1,0 +1,70 @@
+# Chương 9: web crawler.
+#   docker compose up --build -d      → UI ở http://localhost:3000
+#   docker compose up -d --scale crawler=4   → thêm crawler, frontier tự chia việc
+name: sd-ch09-crawler
+
+x-crawl-env: &crawl-env
+  REDIS_URL: redis://redis:6379
+  DATABASE_URL: postgresql://crawl:crawl@db:5432/crawl
+  FAKEWEB_URL: http://fakeweb:8080
+  # Mọi host *.test đều do fakeweb phục vụ: crawler kết nối tới fakeweb
+  # nhưng vẫn gửi đúng header Host, như khi tra DNS thật.
+  HOST_OVERRIDE: "*.test=fakeweb:8080"
+
+services:
+  fakeweb:
+    build: ./fakeweb
+    environment:
+      LISTEN: ":8080"
+    ports: ["8090:8080"]
+
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: crawl
+      POSTGRES_PASSWORD: crawl
+      POSTGRES_DB: crawl
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U crawl"]
+      interval: 2s
+      retries: 30
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes: [redisdata:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      retries: 30
+
+  api:
+    build: ./crawler
+    command: ["uvicorn", "crawl.api:app", "--host", "0.0.0.0", "--port", "8000"]
+    environment: *crawl-env
+    ports: ["8000:8000"]
+    depends_on:
+      db: { condition: service_healthy }
+      redis: { condition: service_healthy }
+
+  crawler:
+    build: ./crawler
+    environment:
+      <<: *crawl-env
+      CONCURRENCY: "6"
+    deploy:
+      replicas: 2
+    depends_on:
+      db: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      fakeweb: { condition: service_started }
+
+  web:
+    build: ./web
+    ports: ["3000:80"]
+    depends_on: [api]
+
+volumes:
+  pgdata:
+  redisdata:

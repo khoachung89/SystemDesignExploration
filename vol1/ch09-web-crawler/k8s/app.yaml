@@ -1,0 +1,150 @@
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: crawl, namespace: sd-ch09 }
+data:
+  REDIS_URL: redis://redis:6379
+  FAKEWEB_URL: http://fakeweb:8080
+  # Every *.test host is served by the fakeweb Service. Remove this line and the
+  # crawler resolves hosts through DNS like any real crawler.
+  HOST_OVERRIDE: "*.test=fakeweb:8080"
+  CONCURRENCY: "6"
+---
+# The practice internet: six made-up sites with robots.txt, redirects, a mirror and a trap.
+apiVersion: v1
+kind: Service
+metadata: { name: fakeweb, namespace: sd-ch09 }
+spec:
+  selector: { app: fakeweb }
+  ports: [{ name: http, port: 8080, targetPort: http }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: fakeweb, namespace: sd-ch09 }
+spec:
+  # One replica on purpose: it counts the gap between requests per host,
+  # and two copies would each see only half of them.
+  replicas: 1
+  selector: { matchLabels: { app: fakeweb } }
+  template:
+    metadata: { labels: { app: fakeweb } }
+    spec:
+      containers:
+        - name: fakeweb
+          image: sd-ch09/fakeweb:dev
+          imagePullPolicy: IfNotPresent
+          ports: [{ name: http, containerPort: 8080 }]
+          resources:
+            requests: { cpu: 50m, memory: 32Mi }
+            limits: { memory: 64Mi }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: api, namespace: sd-ch09 }
+spec:
+  selector: { app: api }
+  ports: [{ name: http, port: 8000, targetPort: http }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: api, namespace: sd-ch09 }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: api } }
+  template:
+    metadata: { labels: { app: api } }
+    spec:
+      containers:
+        - name: api
+          image: sd-ch09/crawler:dev
+          imagePullPolicy: IfNotPresent
+          command: ["uvicorn", "crawl.api:app", "--host", "0.0.0.0", "--port", "8000"]
+          ports: [{ name: http, containerPort: 8000 }]
+          envFrom: [{ configMapRef: { name: crawl } }]
+          env:
+            - name: DATABASE_URL
+              valueFrom: { secretKeyRef: { name: db, key: DATABASE_URL } }
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 3
+          resources:
+            requests: { cpu: 50m, memory: 96Mi }
+            limits: { memory: 256Mi }
+---
+# The crawlers hold no state of their own: the frontier, the Bloom filter and the
+# per-host timers all live in Redis, so any number of pods can share the work.
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: crawler, namespace: sd-ch09 }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: crawler } }
+  template:
+    metadata: { labels: { app: crawler } }
+    spec:
+      # A crawler that dies holds a host lease for at most 30 s, then the host frees itself.
+      terminationGracePeriodSeconds: 20
+      containers:
+        - name: crawler
+          image: sd-ch09/crawler:dev
+          imagePullPolicy: IfNotPresent
+          envFrom: [{ configMapRef: { name: crawl } }]
+          env:
+            - name: DATABASE_URL
+              valueFrom: { secretKeyRef: { name: db, key: DATABASE_URL } }
+            - name: NODE_NAME
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits: { memory: 384Mi }
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: { name: crawler, namespace: sd-ch09 }
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: crawler }
+  minReplicas: 2
+  maxReplicas: 8
+  metrics:
+    - type: Resource
+      resource: { name: cpu, target: { type: Utilization, averageUtilization: 70 } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: web, namespace: sd-ch09 }
+spec:
+  selector: { app: web }
+  ports: [{ name: http, port: 80, targetPort: http }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: web, namespace: sd-ch09 }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: web } }
+  template:
+    metadata: { labels: { app: web } }
+    spec:
+      containers:
+        - name: web
+          image: sd-ch09/web:dev
+          imagePullPolicy: IfNotPresent
+          env:
+            # nginx's resolver ignores search domains, so give it the full name.
+            - name: API_HOST
+              value: api.sd-ch09.svc.cluster.local
+          ports: [{ name: http, containerPort: 80 }]
+          resources:
+            requests: { cpu: 20m, memory: 16Mi }
+            limits: { memory: 64Mi }
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: { name: web, namespace: sd-ch09 }
+spec:
+  rules:
+    - host: crawler.localtest.me
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: { service: { name: web, port: { name: http } } }

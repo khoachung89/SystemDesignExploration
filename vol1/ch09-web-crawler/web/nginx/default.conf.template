@@ -1,0 +1,24 @@
+# Serves the UI and forwards /api to the crawler's control API.
+# The nginx image fills ${API_HOST} and ${NGINX_LOCAL_RESOLVERS} at startup,
+# so the same image works in compose and in Kubernetes.
+upstream api {
+    zone api 64k;
+    server ${API_HOST}:8000 resolve;
+}
+
+server {
+    listen 80;
+    resolver ${NGINX_LOCAL_RESOLVERS} valid=5s ipv6=off;
+    root /usr/share/nginx/html;
+
+    location / {
+        try_files $uri /index.html;
+    }
+
+    location /api/ {
+        proxy_pass http://api;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_read_timeout 30s;
+    }
+}
