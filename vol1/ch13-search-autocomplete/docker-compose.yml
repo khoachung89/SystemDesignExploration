@@ -1,0 +1,95 @@
+# Chương 13: gợi ý tìm kiếm.
+#   docker compose up --build -d   → UI ở http://localhost:3000
+name: sd-ch13-autocomplete
+
+x-env: &env
+  DATABASE_URL: postgresql://ac:ac@db:5432/ac
+  REDIS_URL: redis://redis:6379
+  SHARDS: "2"
+  BUILD_SECONDS: "15"     # dựng snapshot mỗi 15 giây (thực tế: mỗi giờ hoặc mỗi ngày)
+  HALF_LIFE_H: "24"
+  MIN_COUNT: "2"
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: ac
+      POSTGRES_PASSWORD: ac
+      POSTGRES_DB: ac
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ac"]
+      interval: 2s
+      retries: 30
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      retries: 30
+
+  # ghi nhận lượt tìm, phục vụ snapshot cho các shard, các nút quản trị
+  collector:
+    build: ./collector
+    environment: *env
+    deploy:
+      replicas: 2
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/internal/snapshot/meta')"]
+      interval: 3s
+      retries: 40
+    depends_on:
+      db: { condition: service_healthy }
+      redis: { condition: service_healthy }
+
+  # đọc stream lượt tìm, đếm theo giờ, dựng snapshot theo lịch
+  aggregator:
+    build: ./collector
+    command: ["python", "-m", "app.worker"]
+    environment: *env
+    depends_on:
+      collector: { condition: service_healthy }
+
+  # mỗi shard giữ một phần cây trie trong bộ nhớ (theo chữ cái đầu)
+  suggest-0:
+    build: ./suggest
+    command: ["shard"]
+    environment: { SHARD_INDEX: "0", SNAPSHOT_URL: "http://collector:8000" }
+    healthcheck: &shard-health
+      test: ["CMD", "wget", "-qO-", "http://localhost:8080/healthz"]
+      interval: 2s
+      retries: 40
+    depends_on:
+      collector: { condition: service_healthy }
+
+  suggest-1:
+    build: ./suggest
+    command: ["shard"]
+    environment: { SHARD_INDEX: "1", SNAPSHOT_URL: "http://collector:8000" }
+    healthcheck: *shard-health
+    depends_on:
+      collector: { condition: service_healthy }
+
+  gateway:
+    build: ./suggest
+    command: ["gateway"]
+    environment:
+      SNAPSHOT_URL: http://collector:8000
+      SHARDS: http://suggest-0:8080,http://suggest-1:8080
+      CACHE_TTL_SECONDS: "10"
+    healthcheck: *shard-health
+    depends_on:
+      suggest-0: { condition: service_healthy }
+      suggest-1: { condition: service_healthy }
+
+  web:
+    build: ./web
+    ports: ["3000:80"]
+    depends_on:
+      gateway: { condition: service_healthy }
+      collector: { condition: service_healthy }
+
+volumes:
+  pgdata:

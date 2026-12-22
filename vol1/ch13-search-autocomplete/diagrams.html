@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chương 13 · Gợi ý tìm kiếm (autocomplete) · sơ đồ</title>
+<style>
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: #f4f6f8; color: #1f2933; }
+  header { padding: 20px 28px 4px; }
+  header h1 { margin: 0 0 4px; font-size: 1.4rem; }
+  header p { margin: 0; color: #6b7280; font-size: .9rem; }
+  nav { padding: 8px 28px; display: flex; flex-wrap: wrap; gap: 6px; }
+  nav a { font-size: .8rem; background: #fff; border: 1px solid #d1d5db; border-radius: 999px; padding: 3px 10px; color: #1f2933; text-decoration: none; }
+  main { padding: 8px 28px 40px; display: grid; gap: 20px; }
+  .card { background: #fff; border-radius: 10px; box-shadow: 0 1px 3px rgba(0,0,0,.08); overflow: hidden; }
+  .card h2 { font-size: 1rem; margin: 0; padding: 12px 16px; border-bottom: 1px solid #eef0f3; display: flex; justify-content: space-between; align-items: center; }
+  .tools button { border: 1px solid #d1d5db; background: #fff; border-radius: 6px; width: 30px; height: 28px; cursor: pointer; font-size: .95rem; margin-left: 4px; }
+  .tools button:hover { background: #eef2f7; }
+  .stage { height: 520px; cursor: grab; }
+  .stage:active { cursor: grabbing; }
+  .stage svg { width: 100%; height: 100%; max-width: none !important; }
+  .card:fullscreen { display: flex; flex-direction: column; border-radius: 0; }
+  .card:fullscreen .stage { flex: 1; height: auto; }
+  .src { display: none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Chương 13 · Gợi ý tìm kiếm (autocomplete)</h1>
+  <p>Cuộn chuột để phóng to/thu nhỏ, kéo để di chuyển, ⛶ để xem toàn màn hình, ⟲ để về ban đầu. Sinh tự động từ README.md.</p>
+</header>
+<nav><a href="#d1">3. Kiến trúc</a><a href="#d2">4. Cây trie có top-k ở mỗi nút</a><a href="#d3">5. Đường ghi: từ lượt tìm tới snapshot</a><a href="#d4">6. Đổi snapshot không gián đoạn</a><a href="#d5">7. Chia shard theo chữ cái đầu</a><a href="#d6">9. Mô hình dữ liệu</a><a href="#d7">10. Trên Kubernetes</a></nav>
+<main>
+<section class="card" id="d1">
+  <h2><span>3. Kiến trúc</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart LR
+  U[&quot;Trình duyệt&lt;br/&gt;(debounce 120 ms, cache 10 s)&quot;] --&gt; N[&quot;nginx&quot;]
+  N --&gt;|&quot;/api/suggest&quot;| G[&quot;gateway (Go)&lt;br/&gt;chọn shard, cache LRU&quot;]
+  G --&gt;|&quot;chữ đầu &amp;lt; j&quot;| S0[&quot;suggest-0 (Go)&lt;br/&gt;trie trong RAM&quot;]
+  G --&gt;|&quot;chữ đầu ≥ j&quot;| S1[&quot;suggest-1 (Go)&lt;br/&gt;trie trong RAM&quot;]
+  N --&gt;|&quot;/api/search, /api/…&quot;| C[&quot;collector ×2 (Python)&quot;]
+  C --&gt;|&quot;XADD&quot;| R[(&quot;Redis stream&lt;br/&gt;queries&quot;)]
+  R --&gt;|&quot;XREADGROUP theo lô&quot;| A[&quot;aggregator (Python)&quot;]
+  A --&gt;|&quot;cộng dồn theo giờ&quot;| P[(&quot;PostgreSQL&lt;br/&gt;query_counts&quot;)]
+  A --&gt;|&quot;mỗi 15 s: tính điểm, lọc, chia shard&quot;| P2[(&quot;PostgreSQL&lt;br/&gt;snapshots&quot;)]
+  S0 -.-&gt;|&quot;hỏi phiên bản mới mỗi 3 s,&lt;br/&gt;tải phần của mình&quot;| C
+  S1 -.-&gt; C
+  G -.-&gt;|&quot;bản đồ shard&quot;| C</pre>
+</section>
+<section class="card" id="d2">
+  <h2><span>4. Cây trie có top-k ở mỗi nút</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart TD
+  root((&quot;gốc&quot;)) --&gt; h[&quot;h&lt;br/&gt;top: hà nội, hạ long, huế…&quot;]
+  root --&gt; g[&quot;g&lt;br/&gt;top: golang là gì, git…&quot;]
+  h --&gt; ha[&quot;ha&lt;br/&gt;top: hà nội, hà nội homestay, hạ long ăn gì…&quot;]
+  h --&gt; hu[&quot;hu&lt;br/&gt;top: huế, huế ăn gì…&quot;]
+  ha --&gt; han[&quot;ha n&lt;br/&gt;top: hà nội, hà nội bản đồ…&quot;]
+  ha --&gt; hag[&quot;ha g&lt;br/&gt;top: hà giang, hà giang thời tiết…&quot;]</pre>
+</section>
+<section class="card" id="d3">
+  <h2><span>5. Đường ghi: từ lượt tìm tới snapshot</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">sequenceDiagram
+  participant U as Trình duyệt
+  participant C as collector
+  participant R as Redis stream
+  participant A as aggregator
+  participant P as PostgreSQL
+  U-&gt;&gt;C: POST /api/search {&quot;q&quot;:&quot;Phở bò&quot;}
+  C-&gt;&gt;R: XADD queries {q:&quot;phở bò&quot;, ts}
+  C--&gt;&gt;U: 200 (không chờ đếm)
+  loop liên tục
+    A-&gt;&gt;R: XREADGROUP 2000 mục
+    A-&gt;&gt;A: gộp: (truy vấn, giờ) → số lượt
+    A-&gt;&gt;P: INSERT … ON CONFLICT DO UPDATE n = n + …
+    A-&gt;&gt;R: XACK (sau khi đã commit)
+  end
+  loop mỗi BUILD_SECONDS
+    A-&gt;&gt;P: tính điểm có suy giảm theo thời gian, lọc, lấy top
+    A-&gt;&gt;P: ghi snapshot phiên bản mới, đánh dấu current
+  end</pre>
+</section>
+<section class="card" id="d4">
+  <h2><span>6. Đổi snapshot không gián đoạn</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">sequenceDiagram
+  participant A as aggregator
+  participant C as collector
+  participant S as shard
+  participant G as gateway
+  A-&gt;&gt;C: (qua PostgreSQL) snapshot v18 là current
+  loop mỗi 3 s
+    S-&gt;&gt;C: GET /internal/snapshot/meta
+    C--&gt;&gt;S: version 18, starts [&quot;&quot;, &quot;j&quot;]
+  end
+  S-&gt;&gt;C: GET /internal/snapshot?version=18&amp;shard=1
+  C--&gt;&gt;S: 9 248 truy vấn
+  S-&gt;&gt;S: dựng cây mới (~90 ms) trong lúc cây cũ vẫn trả lời
+  S-&gt;&gt;S: atomic.Pointer.Store(cây mới)
+  G-&gt;&gt;C: GET /internal/snapshot/meta (mỗi 2 s)
+  G-&gt;&gt;G: khoá cache có số phiên bản → cache cũ tự hết dùng</pre>
+</section>
+<section class="card" id="d5">
+  <h2><span>7. Chia shard theo chữ cái đầu</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart LR
+  Q[&quot;tiền tố người dùng gõ&quot;] --&gt; F[&quot;gấp chữ: &#x27;Kub&#x27; → &#x27;kub&#x27;&quot;]
+  F --&gt; C1{&quot;chữ đầu &#x27;k&#x27; ≥ starts[1] = &#x27;j&#x27;?&quot;}
+  C1 --&gt;|&quot;có&quot;| S1[&quot;shard 1&quot;]
+  C1 --&gt;|&quot;không&quot;| S0[&quot;shard 0&quot;]</pre>
+</section>
+<section class="card" id="d6">
+  <h2><span>9. Mô hình dữ liệu</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">erDiagram
+  query_counts { text q PK
+                 bigint hour PK
+                 bigint n }
+  blocklist { text term PK
+              timestamptz added }
+  snapshots ||--o{ snapshot_entries : &quot;gồm&quot;
+  snapshots { bigint version PK
+              bigint built_at
+              int total
+              jsonb starts
+              int took_ms
+              boolean current }
+  snapshot_entries { bigint version FK
+                     int shard
+                     text q
+                     float score }</pre>
+</section>
+<section class="card" id="d7">
+  <h2><span>10. Trên Kubernetes</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart LR
+  I[&quot;Ingress&quot;] --&gt; W[&quot;web ×2&quot;]
+  W --&gt; GW[&quot;gateway ×2–8 (HPA)&quot;]
+  W --&gt; COL[&quot;collector ×2&quot;]
+  GW --&gt; S0[&quot;suggest-0&quot;]
+  GW --&gt; S1[&quot;suggest-1&quot;]
+  S0 &amp; S1 -.-&gt; COL
+  AGG[&quot;aggregator&quot;] --&gt; PG[(&quot;PostgreSQL&quot;)]
+  COL --&gt; PG
+  COL --&gt; RD[(&quot;Redis&quot;)]
+  AGG --&gt; RD</pre>
+</section>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/svg-pan-zoom@3.6.2/dist/svg-pan-zoom.min.js"></script>
+<script type="module">
+  import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+  mermaid.initialize({ startOnLoad: false, theme: "default", securityLevel: "strict" });
+  const cards = document.querySelectorAll(".card");
+  for (const [i, card] of cards.entries()) {
+    const stage = card.querySelector(".stage");
+    const code = card.querySelector(".src").textContent;
+    try {
+      const { svg } = await mermaid.render("d" + i, code);
+      stage.innerHTML = svg;
+      const el = stage.querySelector("svg");
+      el.removeAttribute("style");
+      const pz = svgPanZoom(el, { zoomEnabled: true, controlIconsEnabled: false, fit: true, center: true, minZoom: 0.2, maxZoom: 20, zoomScaleSensitivity: 0.3 });
+      const reset = () => { pz.resize(); pz.fit(); pz.center(); };
+      card.querySelector("[data-a=in]").onclick = () => pz.zoomIn();
+      card.querySelector("[data-a=out]").onclick = () => pz.zoomOut();
+      card.querySelector("[data-a=reset]").onclick = reset;
+      card.querySelector("[data-a=full]").onclick = async () => {
+        if (document.fullscreenElement) await document.exitFullscreen();
+        else await card.requestFullscreen();
+      };
+      card.addEventListener("fullscreenchange", () => setTimeout(reset, 50));
+      window.addEventListener("resize", () => pz.resize());
+    } catch (e) {
+      stage.textContent = "Không vẽ được sơ đồ: " + e.message;
+    }
+  }
+</script>
+</body>
+</html>
