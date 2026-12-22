@@ -1,0 +1,127 @@
+# API (2 replicas, one evaluates), 2 collectors sharded by pod ordinal,
+# the ingester, the simulated fleet and the dashboard.
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: urls, namespace: sd-v2-ch05 }
+data:
+  REDIS_URL: redis://redis:6379/0
+  TSDB_URL: http://tsdb:9300
+  FLEET_URL: http://fleet:9399
+  API_URL: http://api:8000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: api, namespace: sd-v2-ch05 }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: api } }
+  template:
+    metadata: { labels: { app: api } }
+    spec:
+      containers:
+        - name: api
+          image: sd-v2-ch05-api:latest
+          imagePullPolicy: IfNotPresent
+          envFrom: [{ configMapRef: { name: urls } }]
+          env: [{ name: DATABASE_URL, valueFrom: { secretKeyRef: { name: pg, key: DATABASE_URL } } }]
+          ports: [{ containerPort: 8000 }]
+          readinessProbe: { httpGet: { path: /healthz, port: 8000 }, periodSeconds: 3 }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: api, namespace: sd-v2-ch05 }
+spec: { selector: { app: api }, ports: [{ port: 8000 }] }
+---
+# A StatefulSet gives each collector a stable name (collector-0, collector-1);
+# the number at the end is its shard. Change replicas and COLLECTOR_COUNT together.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: collector, namespace: sd-v2-ch05 }
+spec:
+  serviceName: collector
+  replicas: 2
+  podManagementPolicy: Parallel
+  selector: { matchLabels: { app: collector } }
+  template:
+    metadata: { labels: { app: collector } }
+    spec:
+      containers:
+        - name: collector
+          image: sd-v2-ch05-api:latest
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "app.collector"]
+          envFrom: [{ configMapRef: { name: urls } }]
+          env: [{ name: COLLECTOR_COUNT, value: "2" }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: ingester, namespace: sd-v2-ch05 }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: ingester } }
+  template:
+    metadata: { labels: { app: ingester } }
+    spec:
+      containers:
+        - name: ingester
+          image: sd-v2-ch05-api:latest
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "app.ingester"]
+          envFrom: [{ configMapRef: { name: urls } }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: fleet, namespace: sd-v2-ch05 }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: fleet } }
+  template:
+    metadata: { labels: { app: fleet } }
+    spec:
+      containers:
+        - name: fleet
+          image: sd-v2-ch05-fleet:latest
+          imagePullPolicy: IfNotPresent
+          env:
+            - { name: FLEET, value: "checkout:2,search:2,payments:1" }
+            - { name: BASE_PORT, value: "9400" }
+            - { name: CONTROL, value: ":9399" }
+            - { name: ADVERTISE_HOST, value: fleet }
+            - { name: API_URL, value: http://api:8000 }
+          ports: [{ containerPort: 9399 }]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: fleet, namespace: sd-v2-ch05 }
+spec:
+  selector: { app: fleet }
+  ports:
+    - { name: control, port: 9399 }
+    - { name: i0, port: 9400 }
+    - { name: i1, port: 9401 }
+    - { name: i2, port: 9402 }
+    - { name: i3, port: 9403 }
+    - { name: i4, port: 9404 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: web, namespace: sd-v2-ch05 }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: web } }
+  template:
+    metadata: { labels: { app: web } }
+    spec:
+      containers:
+        - name: web
+          image: sd-v2-ch05-web:latest
+          imagePullPolicy: IfNotPresent
+          env:
+            - { name: API_HOST, value: api.sd-v2-ch05.svc.cluster.local }
+            - { name: TSDB_HOST, value: tsdb.sd-v2-ch05.svc.cluster.local }
+          ports: [{ containerPort: 80 }]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: web, namespace: sd-v2-ch05 }
+spec: { type: NodePort, selector: { app: web }, ports: [{ port: 80, nodePort: 30305 }] }

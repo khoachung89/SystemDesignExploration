@@ -1,0 +1,92 @@
+# PostgreSQL (rules, alert state, inbox), Redis (sample stream) and the TSDB.
+apiVersion: v1
+kind: Secret
+metadata: { name: pg, namespace: sd-v2-ch05 }
+stringData: { POSTGRES_USER: mon, POSTGRES_PASSWORD: mon, POSTGRES_DB: mon, DATABASE_URL: "postgresql://mon:mon@postgres:5432/mon" }
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: postgres, namespace: sd-v2-ch05 }
+spec:
+  serviceName: postgres
+  replicas: 1
+  selector: { matchLabels: { app: postgres } }
+  template:
+    metadata: { labels: { app: postgres } }
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:17-alpine
+          envFrom: [{ secretRef: { name: pg } }]
+          env: [{ name: PGDATA, value: /var/lib/postgresql/data/pgdata }]
+          ports: [{ containerPort: 5432 }]
+          readinessProbe: { exec: { command: ["pg_isready", "-U", "mon"] }, periodSeconds: 3 }
+          volumeMounts: [{ name: data, mountPath: /var/lib/postgresql/data }]
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec: { accessModes: [ReadWriteOnce], resources: { requests: { storage: 1Gi } } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: postgres, namespace: sd-v2-ch05 }
+spec: { selector: { app: postgres }, ports: [{ port: 5432 }] }
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: redis, namespace: sd-v2-ch05 }
+spec:
+  serviceName: redis
+  replicas: 1
+  selector: { matchLabels: { app: redis } }
+  template:
+    metadata: { labels: { app: redis } }
+    spec:
+      containers:
+        - name: redis
+          image: redis:7-alpine
+          args: ["--appendonly", "yes"]
+          ports: [{ containerPort: 6379 }]
+          readinessProbe: { exec: { command: ["redis-cli", "ping"] }, periodSeconds: 3 }
+          volumeMounts: [{ name: data, mountPath: /data }]
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec: { accessModes: [ReadWriteOnce], resources: { requests: { storage: 1Gi } } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: redis, namespace: sd-v2-ch05 }
+spec: { selector: { app: redis }, ports: [{ port: 6379 }] }
+---
+# One TSDB instance with its own disk. The write-ahead log on the volume is what
+# lets a restarted pod come back with the last minutes of samples.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: tsdb, namespace: sd-v2-ch05 }
+spec:
+  serviceName: tsdb
+  replicas: 1
+  selector: { matchLabels: { app: tsdb } }
+  template:
+    metadata: { labels: { app: tsdb } }
+    spec:
+      containers:
+        - name: tsdb
+          image: sd-v2-ch05-tsdb:latest
+          imagePullPolicy: IfNotPresent
+          env:
+            - { name: BLOCK_DURATION, value: 2m }
+            - { name: RAW_RETENTION, value: 10m }
+            - { name: ROLLUP_MERGE_SPAN, value: 10m }
+            - { name: FLUSH_GRACE, value: 10s }
+          ports: [{ containerPort: 9300 }]
+          readinessProbe: { httpGet: { path: /healthz, port: 9300 }, periodSeconds: 3 }
+          resources: { requests: { cpu: 100m, memory: 128Mi }, limits: { memory: 512Mi } }
+          volumeMounts: [{ name: data, mountPath: /data }]
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec: { accessModes: [ReadWriteOnce], resources: { requests: { storage: 2Gi } } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: tsdb, namespace: sd-v2-ch05 }
+spec: { selector: { app: tsdb }, ports: [{ port: 9300 }] }

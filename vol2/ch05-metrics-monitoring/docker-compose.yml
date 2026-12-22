@@ -1,0 +1,76 @@
+# Nhịp Đo: simulated services -> collectors -> Redis stream -> ingester -> TSDB,
+# with an alert evaluator and a dashboard. Open http://localhost:3000
+name: sd-v2-ch05
+x-py: &py
+  build: ./api
+  restart: unless-stopped
+  environment: &pyenv
+    DATABASE_URL: postgresql://mon:mon@postgres:5432/mon
+    REDIS_URL: redis://redis:6379/0
+    TSDB_URL: http://tsdb:9300
+    FLEET_URL: http://fleet:9399
+    API_URL: http://api:8000
+  depends_on:
+    postgres: { condition: service_healthy }
+    redis: { condition: service_healthy }
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment: { POSTGRES_USER: mon, POSTGRES_PASSWORD: mon, POSTGRES_DB: mon }
+    volumes: [pg:/var/lib/postgresql/data]
+    healthcheck: { test: ["CMD", "pg_isready", "-U", "mon"], interval: 3s, retries: 20 }
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes: [redis:/data]
+    healthcheck: { test: ["CMD", "redis-cli", "ping"], interval: 3s, retries: 20 }
+
+  tsdb:
+    build: ./tsdb
+    restart: unless-stopped
+    environment:
+      # Short windows so you can watch a flush, a roll-up and retention within minutes.
+      # Realistic values: BLOCK_DURATION=2h RAW_RETENTION=15d ROLLUP_RETENTION=1y
+      BLOCK_DURATION: 2m
+      RAW_RETENTION: 10m
+      ROLLUP_RETENTION: 168h
+      ROLLUP_MERGE_SPAN: 10m
+      FLUSH_GRACE: 10s
+    volumes: [tsdb:/data]
+
+  api:
+    <<: *py
+    # Two replicas; only the one holding the database lock evaluates rules.
+    deploy: { replicas: 2 }
+
+  collector-0:
+    <<: *py
+    command: ["python", "-m", "app.collector"]
+    environment: { <<: *pyenv, COLLECTOR_INDEX: "0", COLLECTOR_COUNT: "2" }
+  collector-1:
+    <<: *py
+    command: ["python", "-m", "app.collector"]
+    environment: { <<: *pyenv, COLLECTOR_INDEX: "1", COLLECTOR_COUNT: "2" }
+
+  ingester:
+    <<: *py
+    command: ["python", "-m", "app.ingester"]
+
+  fleet:
+    build: ./fleet
+    restart: unless-stopped
+    environment:
+      FLEET: "checkout:2,search:2,payments:1"
+      BASE_PORT: "9400"
+      CONTROL: ":9399"
+      ADVERTISE_HOST: fleet
+      API_URL: http://api:8000
+
+  web:
+    build: ./web
+    ports: ["3000:80"]
+    depends_on: [api, tsdb]
+
+volumes: { pg: {}, redis: {}, tsdb: {} }
