@@ -1,0 +1,182 @@
+# Hai máy khớp lệnh trong một StatefulSet: engine-0 khởi động làm máy chính,
+# engine-1 làm máy dự phòng nóng chép nhật ký của engine-0. Mỗi pod có ổ đĩa
+# riêng (PVC) cho nhật ký. Không có HPA ở đây: đường khớp lệnh chỉ có một
+# người ghi, muốn nhanh hơn thì làm máy nhanh hơn chứ không thêm máy.
+apiVersion: v1
+kind: Service
+metadata: { name: engine-hl, namespace: sd-v2-ch13 }
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector: { app: engine }
+  ports: [{ name: http, port: 7000 }]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: engine, namespace: sd-v2-ch13 }
+spec:
+  serviceName: engine-hl
+  replicas: 2
+  podManagementPolicy: Parallel
+  selector: { matchLabels: { app: engine } }
+  template:
+    metadata: { labels: { app: engine } }
+    spec:
+      securityContext: { runAsUser: 65532, fsGroup: 65532 }
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector: { matchLabels: { app: engine } }
+      containers:
+        - name: engine
+          image: sd-v2-ch13-engine:latest
+          imagePullPolicy: IfNotPresent
+          args: ["engine"]
+          env:
+            - { name: ROLE, value: auto }
+            - { name: LEADER, value: "http://engine-0.engine-hl:7000" }
+            - { name: DATA_DIR, value: /data }
+            - { name: FSYNC, value: "1" }
+            - { name: REPL_WAIT_MS, value: "200" }
+            - name: NODE_NAME
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
+          ports: [{ containerPort: 7000 }]
+          readinessProbe:
+            httpGet: { path: /healthz, port: 7000 }
+            periodSeconds: 2
+          resources:
+            requests: { cpu: 250m, memory: 256Mi }
+            limits: { memory: 1Gi }
+          volumeMounts: [{ name: journal, mountPath: /data }]
+  volumeClaimTemplates:
+    - metadata: { name: journal }
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: { requests: { storage: 1Gi } }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: gateway, namespace: sd-v2-ch13 }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: gateway } }
+  template:
+    metadata: { labels: { app: gateway } }
+    spec:
+      containers:
+        - name: gateway
+          image: sd-v2-ch13-engine:latest
+          imagePullPolicy: IfNotPresent
+          args: ["gateway"]
+          env:
+            - { name: ENGINES, value: "http://engine-0.engine-hl:7000,http://engine-1.engine-hl:7000" }
+            - { name: REPORTER, value: "http://reporter:8000" }
+            - { name: BOTS, value: "http://bots:7100" }
+            - { name: AUTO_FAILOVER_MS, value: "1500" }
+          ports: [{ containerPort: 8080 }]
+          readinessProbe:
+            httpGet: { path: /api/healthz, port: 8080 }
+            periodSeconds: 3
+          resources:
+            requests: { cpu: 100m, memory: 64Mi }
+            limits: { memory: 256Mi }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: gateway, namespace: sd-v2-ch13 }
+spec:
+  selector: { app: gateway }
+  ports: [{ port: 8080 }]
+---
+# Hai bản báo cáo: chỉ bản giữ khóa advisory của PostgreSQL chép sự kiện,
+# bản kia đứng chờ và thay chỗ nếu bản đầu chết.
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: reporter, namespace: sd-v2-ch13 }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: reporter } }
+  template:
+    metadata: { labels: { app: reporter } }
+    spec:
+      containers:
+        - name: reporter
+          image: sd-v2-ch13-reporter:latest
+          imagePullPolicy: IfNotPresent
+          env:
+            - { name: DATABASE_URL, valueFrom: { secretKeyRef: { name: phiencho, key: DATABASE_URL } } }
+            - { name: GATEWAY, value: "http://gateway:8080" }
+          ports: [{ containerPort: 8000 }]
+          readinessProbe:
+            httpGet: { path: /healthz, port: 8000 }
+            periodSeconds: 5
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits: { memory: 384Mi }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: reporter, namespace: sd-v2-ch13 }
+spec:
+  selector: { app: reporter }
+  ports: [{ port: 8000 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: bots, namespace: sd-v2-ch13 }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: bots } }
+  template:
+    metadata: { labels: { app: bots } }
+    spec:
+      containers:
+        - name: bots
+          image: sd-v2-ch13-engine:latest
+          imagePullPolicy: IfNotPresent
+          args: ["bots"]
+          env:
+            - { name: GATEWAY, value: "http://gateway:8080" }
+            - { name: BOTS_RATE, value: "15" }
+          ports: [{ containerPort: 7100 }]
+          resources:
+            requests: { cpu: 50m, memory: 32Mi }
+            limits: { memory: 128Mi }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: bots, namespace: sd-v2-ch13 }
+spec:
+  selector: { app: bots }
+  ports: [{ port: 7100 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: web, namespace: sd-v2-ch13 }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: web } }
+  template:
+    metadata: { labels: { app: web } }
+    spec:
+      containers:
+        - name: web
+          image: sd-v2-ch13-web:latest
+          imagePullPolicy: IfNotPresent
+          env:
+            - { name: API_HOST, value: gateway.sd-v2-ch13.svc.cluster.local }
+          ports: [{ containerPort: 80 }]
+          resources:
+            requests: { cpu: 50m, memory: 32Mi }
+            limits: { memory: 128Mi }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: web, namespace: sd-v2-ch13 }
+spec:
+  type: NodePort
+  selector: { app: web }
+  ports: [{ port: 80, nodePort: 30313 }]

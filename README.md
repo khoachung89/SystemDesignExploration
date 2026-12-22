@@ -62,7 +62,7 @@ python3 tools/build_diagrams_html.py vol1/<thư-mục-chương>/README.md
 | 10 | [Bảng xếp hạng game theo tháng, cập nhật trực tiếp](vol2/ch10-game-leaderboard/) · Rust, Redis sorted set, PostgreSQL, React | ✅ Xong |
 | 11 | [Thanh toán cho sàn nhiều người bán: chống trùng, sổ cái kép, đối soát](vol2/ch11-payment-system/) · Go, Python/FastAPI, PostgreSQL, React | ✅ Xong |
 | 12 | [Ví điện tử: nhật ký sự kiện, 3 shard, chuyển tiền giữa shard bằng saga](vol2/ch12-digital-wallet/) · Rust, PostgreSQL, React | ✅ Xong |
-| 13 | Stock exchange | ⏳ |
+| 13 | [Sàn chứng khoán: một người ghi, nhật ký ghi nhóm, máy dự phòng nóng tự lên thay](vol2/ch13-stock-exchange/) · Go, Python/FastAPI, PostgreSQL, React | ✅ Xong |
 
 ## Quy ước
 

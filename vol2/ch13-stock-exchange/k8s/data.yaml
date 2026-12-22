@@ -1,0 +1,43 @@
+apiVersion: v1
+kind: Secret
+metadata: { name: phiencho, namespace: sd-v2-ch13 }
+stringData:
+  POSTGRES_PASSWORD: phiencho
+  DATABASE_URL: postgresql://phiencho:phiencho@postgres:5432/phiencho
+---
+# Kho báo cáo: lịch sử giao dịch, lệnh và nến. Đường khớp lệnh không bao giờ chờ nó.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: postgres, namespace: sd-v2-ch13 }
+spec:
+  serviceName: postgres
+  replicas: 1
+  selector: { matchLabels: { app: postgres } }
+  template:
+    metadata: { labels: { app: postgres } }
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:17-alpine
+          env:
+            - { name: POSTGRES_USER, value: phiencho }
+            - { name: POSTGRES_DB, value: phiencho }
+            - { name: POSTGRES_PASSWORD, valueFrom: { secretKeyRef: { name: phiencho, key: POSTGRES_PASSWORD } } }
+            - { name: PGDATA, value: /var/lib/postgresql/data/pg }
+          ports: [{ containerPort: 5432 }]
+          readinessProbe:
+            exec: { command: ["pg_isready", "-U", "phiencho"] }
+            periodSeconds: 5
+          volumeMounts: [{ name: data, mountPath: /var/lib/postgresql/data }]
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: { requests: { storage: 2Gi } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: postgres, namespace: sd-v2-ch13 }
+spec:
+  selector: { app: postgres }
+  ports: [{ port: 5432 }]

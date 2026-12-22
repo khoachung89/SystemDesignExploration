@@ -1,0 +1,88 @@
+# Phiên Chợ: a small stock exchange.
+#   web (nginx + React) -> gateway x2 (risk checks, find the primary)
+#   -> engine-a / engine-b (primary + hot standby, journal on disk)
+#   reporter copies every event into PostgreSQL; bots keep the market moving.
+name: sd-v2-ch13
+
+x-engine: &engine
+  build: ./engine
+  image: sd-v2-ch13-engine
+  command: ["engine"]
+  restart: unless-stopped
+  user: "0"
+
+services:
+  engine-a:
+    <<: *engine
+    environment:
+      NODE_NAME: engine-a
+      ROLE: primary
+      DATA_DIR: /data
+      FSYNC: "1"
+      REPL_WAIT_MS: "200"
+    volumes: [engine-a:/data]
+
+  engine-b:
+    <<: *engine
+    environment:
+      NODE_NAME: engine-b
+      ROLE: standby
+      LEADER: http://engine-a:7000
+      DATA_DIR: /data
+      FSYNC: "1"
+      REPL_WAIT_MS: "200"
+    volumes: [engine-b:/data]
+
+  gateway:
+    image: sd-v2-ch13-engine
+    command: ["gateway"]
+    depends_on: [engine-a, engine-b]
+    deploy:
+      replicas: 2
+    environment:
+      ENGINES: http://engine-a:7000,http://engine-b:7000
+      REPORTER: http://reporter:8000
+      BOTS: http://bots:7100
+      AUTO_FAILOVER_MS: "1500"
+      PRICE_BAND_PCT: "7"
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_PASSWORD: phiencho
+      POSTGRES_DB: phiencho
+    volumes: [pg:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d phiencho"]
+      interval: 2s
+      retries: 30
+
+  reporter:
+    build: ./reporter
+    environment:
+      DATABASE_URL: postgresql://postgres:phiencho@postgres:5432/phiencho
+      GATEWAY: http://gateway:8080
+    depends_on:
+      postgres: { condition: service_healthy }
+      gateway: { condition: service_started }
+    restart: unless-stopped
+
+  bots:
+    image: sd-v2-ch13-engine
+    command: ["bots"]
+    environment:
+      GATEWAY: http://gateway:8080
+      BOTS_RATE: "15"
+    depends_on: [gateway]
+    restart: unless-stopped
+
+  web:
+    build: ./web
+    ports: ["3013:80"]
+    depends_on: [gateway]
+
+volumes:
+  engine-a:
+  engine-b:
+  pg:
