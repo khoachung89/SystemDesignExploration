@@ -1,0 +1,43 @@
+apiVersion: v1
+kind: Secret
+metadata: { name: tuigon, namespace: sd-v2-ch12 }
+stringData:
+  POSTGRES_PASSWORD: tuigon
+  DATABASE_URL: postgresql://tuigon:tuigon@postgres:5432/tuigon
+---
+# Nhật ký sự kiện của cả 3 shard nằm ở đây. Bản thật cho mỗi shard một cụm riêng.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: postgres, namespace: sd-v2-ch12 }
+spec:
+  serviceName: postgres
+  replicas: 1
+  selector: { matchLabels: { app: postgres } }
+  template:
+    metadata: { labels: { app: postgres } }
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:17-alpine
+          env:
+            - { name: POSTGRES_USER, value: tuigon }
+            - { name: POSTGRES_DB, value: tuigon }
+            - { name: POSTGRES_PASSWORD, valueFrom: { secretKeyRef: { name: tuigon, key: POSTGRES_PASSWORD } } }
+            - { name: PGDATA, value: /var/lib/postgresql/data/pg }
+          ports: [{ containerPort: 5432 }]
+          readinessProbe:
+            exec: { command: ["pg_isready", "-U", "tuigon"] }
+            periodSeconds: 5
+          volumeMounts: [{ name: data, mountPath: /var/lib/postgresql/data }]
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: { requests: { storage: 2Gi } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: postgres, namespace: sd-v2-ch12 }
+spec:
+  selector: { app: postgres }
+  ports: [{ port: 5432 }]

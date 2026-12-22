@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chương 12 · Ví điện tử (&quot;Túi Gọn&quot;) · sơ đồ</title>
+<style>
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: #f4f6f8; color: #1f2933; }
+  header { padding: 20px 28px 4px; }
+  header h1 { margin: 0 0 4px; font-size: 1.4rem; }
+  header p { margin: 0; color: #6b7280; font-size: .9rem; }
+  nav { padding: 8px 28px; display: flex; flex-wrap: wrap; gap: 6px; }
+  nav a { font-size: .8rem; background: #fff; border: 1px solid #d1d5db; border-radius: 999px; padding: 3px 10px; color: #1f2933; text-decoration: none; }
+  main { padding: 8px 28px 40px; display: grid; gap: 20px; }
+  .card { background: #fff; border-radius: 10px; box-shadow: 0 1px 3px rgba(0,0,0,.08); overflow: hidden; }
+  .card h2 { font-size: 1rem; margin: 0; padding: 12px 16px; border-bottom: 1px solid #eef0f3; display: flex; justify-content: space-between; align-items: center; }
+  .tools button { border: 1px solid #d1d5db; background: #fff; border-radius: 6px; width: 30px; height: 28px; cursor: pointer; font-size: .95rem; margin-left: 4px; }
+  .tools button:hover { background: #eef2f7; }
+  .stage { height: 520px; cursor: grab; }
+  .stage:active { cursor: grabbing; }
+  .stage svg { width: 100%; height: 100%; max-width: none !important; }
+  .card:fullscreen { display: flex; flex-direction: column; border-radius: 0; }
+  .card:fullscreen .stage { flex: 1; height: auto; }
+  .src { display: none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Chương 12 · Ví điện tử (&quot;Túi Gọn&quot;)</h1>
+  <p>Cuộn chuột để phóng to/thu nhỏ, kéo để di chuyển, ⛶ để xem toàn màn hình, ⟲ để về ban đầu. Sinh tự động từ README.md.</p>
+</header>
+<nav><a href="#d1">2. Các thành phần</a><a href="#d2">3. Event sourcing: số dư là kết quả, nhật ký là sự thật</a><a href="#d3">4. Chuyển tiền giữa hai shard: saga</a><a href="#d4">4. Chuyển tiền giữa hai shard: saga (2)</a><a href="#d5">5. Bảng đọc (CQRS)</a><a href="#d6">giao diện: http://&lt;node-ip&gt;:30312</a></nav>
+<main>
+<section class="card" id="d1">
+  <h2><span>2. Các thành phần</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart LR
+  B[Trình duyệt] --&gt; W[web&lt;br/&gt;nginx]
+  W --&gt; G1[gateway #1]
+  W --&gt; G2[gateway #2]
+  G1 &amp; G2 --&gt;|lệnh theo băm số ví| S0[shard 0]
+  G1 &amp; G2 --&gt; S1[shard 1]
+  G1 &amp; G2 --&gt; S2[shard 2]
+  S0 --&gt;|ghi thêm| E0[(nhật ký shard 0)]
+  S1 --&gt;|ghi thêm| E1[(nhật ký shard 1)]
+  S2 --&gt;|ghi thêm| E2[(nhật ký shard 2)]
+  G1 &amp; G2 --&gt;|saga| T[(transfers)]
+  E0 &amp; E1 &amp; E2 --&gt;|bộ chiếu đọc| P[bộ chiếu&lt;br/&gt;chạy ở 1 gateway]
+  P --&gt; V[(bảng đọc&lt;br/&gt;view_accounts, view_history)]
+  G1 &amp; G2 --&gt;|danh sách, lịch sử| V</pre>
+</section>
+<section class="card" id="d2">
+  <h2><span>3. Event sourcing: số dư là kết quả, nhật ký là sự thật</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">sequenceDiagram
+  participant G as gateway
+  participant S as shard (một khóa)
+  participant DB as PostgreSQL
+  G-&gt;&gt;S: Debit TG-1 120.000, mã lần chuyển tr_7
+  S-&gt;&gt;S: decide: số dư đủ, chưa thấy debit tr_7
+  S-&gt;&gt;DB: INSERT seq 42 debited
+  DB--&gt;&gt;S: ok
+  S-&gt;&gt;S: apply: số dư −120.000, nhớ debit tr_7
+  S--&gt;&gt;G: applied, seq 42
+  G-&gt;&gt;S: Debit lần nữa (gửi lại)
+  S-&gt;&gt;S: decide: đã có debit tr_7
+  S--&gt;&gt;G: duplicate</pre>
+</section>
+<section class="card" id="d3">
+  <h2><span>4. Chuyển tiền giữa hai shard: saga</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">stateDiagram-v2
+  [*] --&gt; started: lưu lần chuyển
+  started --&gt; done: cùng shard, moved
+  started --&gt; debited: trừ nguồn được
+  started --&gt; failed: nguồn từ chối (không đủ, bị khóa)
+  debited --&gt; done: cộng đích được
+  debited --&gt; refunding: đích từ chối (bị khóa, không tồn tại)
+  refunding --&gt; refunded: hoàn nguồn</pre>
+</section>
+<section class="card" id="d4">
+  <h2><span>4. Chuyển tiền giữa hai shard: saga (2)</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">sequenceDiagram
+  participant G1 as gateway 1
+  participant S0 as shard nguồn
+  participant S2 as shard đích
+  participant DB as bảng transfers
+  participant G2 as gateway 2 (vòng lặp nền)
+  G1-&gt;&gt;DB: tr_7 started (khóa dòng)
+  G1-&gt;&gt;S0: debit tr_7
+  S0--&gt;&gt;G1: applied
+  Note over G1: chết trước khi lưu
+  Note over DB: tr_7 vẫn started, khóa được nhả
+  G2-&gt;&gt;DB: nhặt tr_7 (dở quá 1 giây)
+  G2-&gt;&gt;S0: debit tr_7
+  S0--&gt;&gt;G2: duplicate
+  G2-&gt;&gt;DB: tr_7 debited
+  G2-&gt;&gt;S2: credit tr_7
+  S2--&gt;&gt;G2: applied
+  G2-&gt;&gt;DB: tr_7 done</pre>
+</section>
+<section class="card" id="d5">
+  <h2><span>5. Bảng đọc (CQRS)</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart LR
+  subgraph Ghi
+    C[lệnh] --&gt; SH[shard] --&gt; EV[(nhật ký)]
+  end
+  subgraph Đọc
+    EV --&gt;|đọc tuần tự theo seq| PR[bộ chiếu]
+    PR --&gt;|cùng giao dịch| VA[(view_accounts)]
+    PR --&gt;|cùng giao dịch| VH[(view_history)]
+    PR --&gt;|cùng giao dịch| CU[(con trỏ seq)]
+    VA &amp; VH --&gt; Q[API đọc]
+  end</pre>
+</section>
+<section class="card" id="d6">
+  <h2><span>giao diện: http://&lt;node-ip&gt;:30312</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart TB
+  subgraph ns[namespace sd-v2-ch12]
+    WEB[Deployment web&lt;br/&gt;NodePort 30312] --&gt; GW[Deployment gateway&lt;br/&gt;2–6 bản, HPA]
+    GW --&gt;|shard-N.shard...:8081| SH[StatefulSet shard&lt;br/&gt;3 bản cố định&lt;br/&gt;shard-0, shard-1, shard-2]
+    HS[Service headless shard] -.- SH
+    GW --&gt; PG[(StatefulSet postgres&lt;br/&gt;PVC 2Gi)]
+    SH --&gt; PG
+  end</pre>
+</section>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/svg-pan-zoom@3.6.2/dist/svg-pan-zoom.min.js"></script>
+<script type="module">
+  import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+  mermaid.initialize({ startOnLoad: false, theme: "default", securityLevel: "strict" });
+  const cards = document.querySelectorAll(".card");
+  for (const [i, card] of cards.entries()) {
+    const stage = card.querySelector(".stage");
+    const code = card.querySelector(".src").textContent;
+    try {
+      const { svg } = await mermaid.render("d" + i, code);
+      stage.innerHTML = svg;
+      const el = stage.querySelector("svg");
+      el.removeAttribute("style");
+      const pz = svgPanZoom(el, { zoomEnabled: true, controlIconsEnabled: false, fit: true, center: true, minZoom: 0.2, maxZoom: 20, zoomScaleSensitivity: 0.3 });
+      const reset = () => { pz.resize(); pz.fit(); pz.center(); };
+      card.querySelector("[data-a=in]").onclick = () => pz.zoomIn();
+      card.querySelector("[data-a=out]").onclick = () => pz.zoomOut();
+      card.querySelector("[data-a=reset]").onclick = reset;
+      card.querySelector("[data-a=full]").onclick = async () => {
+        if (document.fullscreenElement) await document.exitFullscreen();
+        else await card.requestFullscreen();
+      };
+      card.addEventListener("fullscreenchange", () => setTimeout(reset, 50));
+      window.addEventListener("resize", () => pz.resize());
+    } catch (e) {
+      stage.textContent = "Không vẽ được sơ đồ: " + e.message;
+    }
+  }
+</script>
+</body>
+</html>

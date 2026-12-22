@@ -1,0 +1,65 @@
+# Tập 2, chương 12 · "Túi Gọn": ví điện tử dùng event sourcing, 3 shard, saga.
+#   docker compose up --build -d   rồi mở http://localhost:3012
+name: sd-v2-ch12
+
+x-shard: &shard
+  image: sd-v2-ch12-server:latest
+  command: ["tuigon", "shard"]
+  restart: unless-stopped
+  depends_on:
+    postgres: { condition: service_healthy }
+
+x-shard-env: &shard-env
+  DATABASE_URL: postgresql://tuigon:tuigon@postgres:5432/tuigon
+  SHARD_COUNT: "3"
+  PORT: "8081"
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: tuigon
+      POSTGRES_PASSWORD: tuigon
+      POSTGRES_DB: tuigon
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tuigon"]
+      interval: 3s
+      retries: 20
+
+  # Mỗi shard là người ghi duy nhất cho nhóm ví của nó. Thứ tự (0, 1, 2) phải cố định:
+  # đổi số shard là phải chia lại ví, xem README mục "Thêm shard".
+  shard-0:
+    <<: *shard
+    build: ./server
+    environment: { <<: *shard-env, SHARD_ID: "0" }
+  shard-1:
+    <<: *shard
+    environment: { <<: *shard-env, SHARD_ID: "1" }
+  shard-2:
+    <<: *shard
+    environment: { <<: *shard-env, SHARD_ID: "2" }
+
+  gateway:
+    image: sd-v2-ch12-server:latest
+    command: ["tuigon", "gateway"]
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://tuigon:tuigon@postgres:5432/tuigon
+      SHARDS: http://shard-0:8081,http://shard-1:8081,http://shard-2:8081
+      PORT: "8080"
+    deploy:
+      replicas: 2
+    depends_on:
+      postgres: { condition: service_healthy }
+      shard-0: { condition: service_started }
+      shard-1: { condition: service_started }
+      shard-2: { condition: service_started }
+
+  web:
+    build: ./web
+    ports: ["3012:80"]
+    depends_on: [gateway]
+
+volumes:
+  pgdata:

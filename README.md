@@ -61,7 +61,7 @@ python3 tools/build_diagrams_html.py vol1/<thư-mục-chương>/README.md
 | 9 | [Lưu trữ đối tượng: tách siêu dữ liệu khỏi byte, 3 bản sao hoặc mã xóa Reed–Solomon 4+2 tự viết, node dữ liệu ghi nối đuôi vào file pack có CRC và nén lại, kiểm tra định kỳ và tự sửa, dọn rác qua hàng chờ trong giao dịch, phiên bản và dấu xóa, liệt kê kiểu thư mục, tải nhiều phần, liên kết ký sẵn](vol2/ch09-object-storage/) · Go (chỉ thư viện chuẩn) node dữ liệu, Node.js/TypeScript Fastify, PostgreSQL, React, nginx không đệm, k8s StatefulSet + headless Service | ✅ Xong |
 | 10 | [Bảng xếp hạng game theo tháng, cập nhật trực tiếp](vol2/ch10-game-leaderboard/) · Rust, Redis sorted set, PostgreSQL, React | ✅ Xong |
 | 11 | [Thanh toán cho sàn nhiều người bán: chống trùng, sổ cái kép, đối soát](vol2/ch11-payment-system/) · Go, Python/FastAPI, PostgreSQL, React | ✅ Xong |
-| 12 | Digital wallet | ⏳ |
+| 12 | [Ví điện tử: nhật ký sự kiện, 3 shard, chuyển tiền giữa shard bằng saga](vol2/ch12-digital-wallet/) · Rust, PostgreSQL, React | ✅ Xong |
 | 13 | Stock exchange | ⏳ |
 
 ## Quy ước
