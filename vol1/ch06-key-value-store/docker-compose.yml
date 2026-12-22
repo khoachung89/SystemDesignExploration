@@ -1,0 +1,63 @@
+# Chương 6 · Key-value store phân tán
+#   docker compose up --build -d     → UI: http://localhost:3000
+#   ./scripts/smoke-test.sh
+name: sd-ch06
+
+# N=3 copies of each key; reads wait for R=2, writes for W=2 (R+W > N).
+x-env: &env
+  SEEDS: "node-1=http://node-1:7000,node-2=http://node-2:7000,node-3=http://node-3:7000,node-4=http://node-4:7000,node-5=http://node-5:7000"
+  N: "3"
+  R: "2"
+  W: "2"
+  FLUSH_EVERY: "50"          # small, so you can watch memtable → SSTable → compaction
+  COMPACT_AT: "4"
+  FAIL_AFTER: "4s"
+  ANTI_ENTROPY_EVERY: "30s"
+
+x-node: &node
+  build: ./server
+  image: sd-ch06/kvnode:dev
+  restart: unless-stopped
+  networks:
+    default:
+      aliases: [kv]          # "kv" reaches any node; every node can coordinate
+
+services:
+  web:
+    build: ./web
+    image: sd-ch06/web:dev
+    ports: ["3000:80"]
+    depends_on: [node-1, node-2, node-3, node-4, node-5]
+
+  node-1:
+    <<: *node
+    environment: { <<: *env, NAME: node-1 }
+    ports: ["127.0.0.1:7001:7000"]
+    volumes: [data-1:/data]
+  node-2:
+    <<: *node
+    environment: { <<: *env, NAME: node-2 }
+    ports: ["127.0.0.1:7002:7000"]
+    volumes: [data-2:/data]
+  node-3:
+    <<: *node
+    environment: { <<: *env, NAME: node-3 }
+    ports: ["127.0.0.1:7003:7000"]
+    volumes: [data-3:/data]
+  node-4:
+    <<: *node
+    environment: { <<: *env, NAME: node-4 }
+    ports: ["127.0.0.1:7004:7000"]
+    volumes: [data-4:/data]
+  node-5:
+    <<: *node
+    environment: { <<: *env, NAME: node-5 }
+    ports: ["127.0.0.1:7005:7000"]
+    volumes: [data-5:/data]
+
+volumes:
+  data-1: {}
+  data-2: {}
+  data-3: {}
+  data-4: {}
+  data-5: {}

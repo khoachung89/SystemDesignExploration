@@ -34,7 +34,7 @@ python3 tools/build_diagrams_html.py vol1/<thư-mục-chương>/README.md
 | 3 | Khung trả lời phỏng vấn system design | Chương về quy trình phỏng vấn, không có hệ thống để dựng nên không có project riêng | — |
 | 4 | [Rate limiter](vol1/ch04-rate-limiter/) | Rust/axum gateway · Redis Lua (5 thuật toán) · React · nginx · Prometheus · K8s (HPA, ConfigMap nạp lại nóng) | ✅ Xong |
 | 5 | [Băm nhất quán (consistent hashing)](vol1/ch05-consistent-hashing/) | Go (chỉ thư viện chuẩn) router + cache node · vòng băm, vnode, rendezvous · React · nginx · K8s (StatefulSet, headless Service) | ✅ Xong |
-| 6 | Key-value store | | ⏳ |
+| 6 | [Key-value store phân tán (kiểu Dynamo)](vol1/ch06-key-value-store/) | Go (chỉ thư viện chuẩn) · quorum N/R/W, vector clock, gossip, hinted handoff, read repair, Merkle anti-entropy, LSM (WAL, SSTable, Bloom) · React · nginx · K8s (StatefulSet, PDB) | ✅ Xong |
 | 7 | Sinh ID duy nhất phân tán | | ⏳ |
 | 8 | Rút gọn URL | | ⏳ |
 | 9 | Web crawler | | ⏳ |

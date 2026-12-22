@@ -1,0 +1,30 @@
+# Serves the UI and forwards API calls to the key-value nodes.
+#   /api/...           → any node (the "kv" service name spreads requests): every node can coordinate
+#   /n/<node>/...      → one chosen node, so the UI can pick the coordinator or crash a node
+# ${NODE_SUFFIX} is "" in compose and ".kv.<namespace>.svc.cluster.local" in Kubernetes,
+# because nginx's resolver does not use the search domains in /etc/resolv.conf.
+server {
+    listen 80;
+    resolver ${NGINX_LOCAL_RESOLVERS} valid=5s ipv6=off;
+    root /usr/share/nginx/html;
+
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_read_timeout 30s;
+
+    location / {
+        try_files $uri /index.html;
+    }
+
+    location /api/ {
+        set $any_node ${ANY_NODE_HOST};
+        rewrite ^/api/(.*)$ /$1 break;
+        proxy_pass http://$any_node:7000;
+    }
+
+    # Only node names (node-N in compose, kv-N in Kubernetes) are accepted, so this
+    # cannot be used to reach other hosts.
+    location ~ ^/n/(?<node>(node|kv)-[0-9]+)/(?<rest>.*)$ {
+        proxy_pass http://$node${NODE_SUFFIX}:7000/$rest$is_args$args;
+    }
+}

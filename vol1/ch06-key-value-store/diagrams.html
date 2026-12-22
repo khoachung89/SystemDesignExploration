@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chương 6 · Key-value store phân tán (kiểu Dynamo) · sơ đồ</title>
+<style>
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: #f4f6f8; color: #1f2933; }
+  header { padding: 20px 28px 4px; }
+  header h1 { margin: 0 0 4px; font-size: 1.4rem; }
+  header p { margin: 0; color: #6b7280; font-size: .9rem; }
+  nav { padding: 8px 28px; display: flex; flex-wrap: wrap; gap: 6px; }
+  nav a { font-size: .8rem; background: #fff; border: 1px solid #d1d5db; border-radius: 999px; padding: 3px 10px; color: #1f2933; text-decoration: none; }
+  main { padding: 8px 28px 40px; display: grid; gap: 20px; }
+  .card { background: #fff; border-radius: 10px; box-shadow: 0 1px 3px rgba(0,0,0,.08); overflow: hidden; }
+  .card h2 { font-size: 1rem; margin: 0; padding: 12px 16px; border-bottom: 1px solid #eef0f3; display: flex; justify-content: space-between; align-items: center; }
+  .tools button { border: 1px solid #d1d5db; background: #fff; border-radius: 6px; width: 30px; height: 28px; cursor: pointer; font-size: .95rem; margin-left: 4px; }
+  .tools button:hover { background: #eef2f7; }
+  .stage { height: 520px; cursor: grab; }
+  .stage:active { cursor: grabbing; }
+  .stage svg { width: 100%; height: 100%; max-width: none !important; }
+  .card:fullscreen { display: flex; flex-direction: column; border-radius: 0; }
+  .card:fullscreen .stage { flex: 1; height: auto; }
+  .src { display: none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Chương 6 · Key-value store phân tán (kiểu Dynamo)</h1>
+  <p>Cuộn chuột để phóng to/thu nhỏ, kéo để di chuyển, ⛶ để xem toàn màn hình, ⟲ để về ban đầu. Sinh tự động từ README.md.</p>
+</header>
+<nav><a href="#d1">1. Bài toán</a><a href="#d2">2. CAP nói gì với thiết kế này</a><a href="#d3">3. Kiến trúc</a><a href="#d4">4. Chia dữ liệu và chọn bản sao</a><a href="#d5">5. Quorum: N, R, W</a><a href="#d6">6. Vector clock: biết phiên bản nào mới hơn</a><a href="#d7">7. Khi node chết: phát hiện, sloppy quorum, hinted handoff</a><a href="#d8">8. Lưu trữ trên từng node: kiểu LSM</a><a href="#d9">9. Tự sửa: read repair và anti-entropy</a><a href="#d10">10. Đọc và ghi đi qua những bước nào</a><a href="#d11">11. Trên Kubernetes</a></nav>
+<main>
+<section class="card" id="d1">
+  <h2><span>1. Bài toán</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart LR
+    subgraph need[&quot;Muốn có&quot;]
+        A[&quot;Chứa nhiều hơn 1 máy&quot;]
+        B[&quot;Sống sót khi máy chết&quot;]
+        C[&quot;Luôn ghi được&quot;]
+        D[&quot;Tự khớp lại dữ liệu&quot;]
+    end
+    subgraph how[&quot;Cơ chế trong project&quot;]
+        A1[&quot;Vòng băm + vnode&quot;]
+        B1[&quot;N bản sao trên N node khác nhau&quot;]
+        C1[&quot;Quorum R/W + sloppy quorum + hinted handoff&quot;]
+        D1[&quot;Vector clock, read repair, anti-entropy (Merkle)&quot;]
+    end
+    A --&gt; A1
+    B --&gt; B1
+    C --&gt; C1
+    D --&gt; D1</pre>
+</section>
+<section class="card" id="d2">
+  <h2><span>2. CAP nói gì với thiết kế này</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart TB
+    P[&quot;Mạng bị chia cắt giữa hai nhóm node&quot;]
+    P --&gt; C[&quot;Chọn C: nhóm thiểu số từ chối ghi&lt;br/&gt;→ dữ liệu không lệch, nhưng người dùng thấy lỗi&quot;]
+    P --&gt; A[&quot;Chọn A: cả hai nhóm vẫn nhận ghi&lt;br/&gt;→ không lỗi, nhưng có thể sinh 2 phiên bản song song&quot;]
+    A --&gt; R[&quot;Sau khi nối lại mạng: vector clock phát hiện xung đột,&lt;br/&gt;ứng dụng gộp (mục 6)&quot;]</pre>
+</section>
+<section class="card" id="d3">
+  <h2><span>3. Kiến trúc</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart LR
+    U[&quot;Trình duyệt&quot;] --&gt; W[&quot;web (nginx + React)&quot;]
+    W -- &quot;/api/* → node bất kỳ&quot; --&gt; KV((&quot;kv&quot;))
+    W -- &quot;/n/node-K/* → đúng node K&quot; --&gt; N1
+    KV -.-&gt; N1 &amp; N2 &amp; N3 &amp; N4 &amp; N5
+    subgraph cluster[&quot;5 node ngang hàng (Go, chỉ thư viện chuẩn)&quot;]
+        N1[&quot;node-1&quot;] &lt;--&gt; N2[&quot;node-2&quot;] &lt;--&gt; N3[&quot;node-3&quot;] &lt;--&gt; N4[&quot;node-4&quot;] &lt;--&gt; N5[&quot;node-5&quot;]
+        N5 &lt;--&gt; N1
+    end
+    N1 --- D1[(&quot;WAL + SSTable&quot;)]
+    N2 --- D2[(&quot;WAL + SSTable&quot;)]
+    N3 --- D3[(&quot;WAL + SSTable&quot;)]
+    N4 --- D4[(&quot;WAL + SSTable&quot;)]
+    N5 --- D5[(&quot;WAL + SSTable&quot;)]</pre>
+</section>
+<section class="card" id="d4">
+  <h2><span>4. Chia dữ liệu và chọn bản sao</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart LR
+    K[&quot;hash(cart:alice)&quot;] --&gt; V1[&quot;vnode của node-4&quot;] --&gt; V2[&quot;vnode của node-4 (bỏ qua, trùng)&quot;] --&gt; V3[&quot;vnode của node-1&quot;] --&gt; V4[&quot;vnode của node-2&quot;]
+    V4 --&gt; L[&quot;Danh sách phụ trách: node-4, node-1, node-2&quot;]</pre>
+</section>
+<section class="card" id="d5">
+  <h2><span>5. Quorum: N, R, W</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">sequenceDiagram
+    participant C as Client
+    participant K as node-3 (coordinator)
+    participant A as node-4
+    participant B as node-1
+    participant D as node-2
+    C-&gt;&gt;K: PUT cart:alice (W=2)
+    par gửi tới cả 3 bản sao
+        K-&gt;&gt;A: /internal/put
+        K-&gt;&gt;B: /internal/put
+        K-&gt;&gt;D: /internal/put
+    end
+    A--&gt;&gt;K: ok
+    B--&gt;&gt;K: ok
+    K--&gt;&gt;C: 200, acks=2 (đủ W)
+    D--&gt;&gt;K: ok (đến muộn, không ai phải chờ)</pre>
+</section>
+<section class="card" id="d6">
+  <h2><span>6. Vector clock: biết phiên bản nào mới hơn</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart TB
+    V0[&quot;{node-1:2}&lt;br/&gt;apple,banana&quot;]
+    V0 -- &quot;ghi qua node-1 khi mạng đứt&quot; --&gt; V1[&quot;{node-1:3}&lt;br/&gt;apple,banana,cherry&quot;]
+    V0 -- &quot;ghi qua node-2 khi mạng đứt&quot; --&gt; V2[&quot;{node-1:2, node-2:1}&lt;br/&gt;apple,banana,durian&quot;]
+    V1 --&gt; X{&quot;So sánh: không ai ≥ ai&lt;br/&gt;→ 2 siblings&quot;}
+    V2 --&gt; X
+    X -- &quot;client gộp, ghi lại với context đã gộp {node-1:3, node-2:1}&quot; --&gt; V3[&quot;{node-1:3, node-2:1, node-3:1}&lt;br/&gt;apple,banana,cherry,durian&quot;]</pre>
+</section>
+<section class="card" id="d7">
+  <h2><span>7. Khi node chết: phát hiện, sloppy quorum, hinted handoff</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">sequenceDiagram
+    participant K as node-1 (coordinator)
+    participant O as node-2 (chủ, đang chết)
+    participant S as node-3 (dự phòng)
+    K-xO: /internal/put (gossip đã báo chết, bỏ qua)
+    K-&gt;&gt;S: /internal/put, hint_for=node-2
+    S--&gt;&gt;K: ok (tính vào W)
+    Note over S: giữ hint, chưa trộn vào dữ liệu của mình
+    O-&gt;&gt;O: sống lại, heartbeat tăng
+    S-&gt;&gt;O: /internal/putmany (trả hint)
+    O--&gt;&gt;S: ok
+    Note over S: xoá hint, ghi sự kiện &quot;trả hint&quot;</pre>
+</section>
+<section class="card" id="d8">
+  <h2><span>8. Lưu trữ trên từng node: kiểu LSM</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart LR
+    W[&quot;Ghi&quot;] --&gt; WAL[&quot;WAL (append, fsync)&quot;] --&gt; M[&quot;Memtable (RAM)&quot;]
+    M -- &quot;đủ FLUSH_EVERY key&quot; --&gt; S1[&quot;SSTable mới (đã sắp xếp, bất biến)&quot;]
+    S1 --&gt; CP{&quot;Đủ COMPACT_AT bảng?&quot;}
+    CP -- có --&gt; S2[&quot;Compaction: gộp tất cả,&lt;br/&gt;bỏ phiên bản cũ và tombstone hết hạn&quot;]
+    R[&quot;Đọc&quot;] --&gt; M
+    R --&gt; BF{&quot;Bloom filter của từng SSTable:&lt;br/&gt;key có thể có không?&quot;}
+    BF -- &quot;chắc chắn không&quot; --&gt; SKIP[&quot;Bỏ qua bảng, không đọc đĩa&quot;]
+    BF -- &quot;có thể có&quot; --&gt; IDX[&quot;Tra chỉ mục → đọc 1 dòng&quot;]</pre>
+</section>
+<section class="card" id="d9">
+  <h2><span>9. Tự sửa: read repair và anti-entropy</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart TB
+    R[&quot;Gốc = hash(con trái, con phải)&quot;] --&gt; L1[&quot;hash(...)&quot;] &amp; L2[&quot;hash(...)&quot;]
+    L1 --&gt; B0[&quot;bucket 0..15&quot;] &amp; B1[&quot;bucket 16..31&quot;]
+    L2 --&gt; B2[&quot;bucket 32..47&quot;] &amp; B3[&quot;bucket 48..63&quot;]
+    B0 -.-&gt; K0[&quot;mỗi bucket = hash các (key, digest phiên bản)&lt;br/&gt;key vào bucket theo 6 bit đầu của hash&quot;]</pre>
+</section>
+<section class="card" id="d10">
+  <h2><span>10. Đọc và ghi đi qua những bước nào</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">sequenceDiagram
+    participant C as Client
+    participant K as Coordinator
+    participant A as Bản sao 1
+    participant B as Bản sao 2
+    participant D as Bản sao 3 (bản cũ)
+    C-&gt;&gt;K: GET cart:alice (R=2)
+    par
+        K-&gt;&gt;A: /internal/get
+        K-&gt;&gt;B: /internal/get
+        K-&gt;&gt;D: /internal/get
+    end
+    A--&gt;&gt;K: {node-1:3}
+    D--&gt;&gt;K: {node-1:2}
+    K-&gt;&gt;K: Gộp: {node-1:3} mới hơn → 1 phiên bản
+    K--&gt;&gt;C: value + context {node-1:3}
+    B--&gt;&gt;K: {node-1:3}
+    K-&gt;&gt;D: read repair: gửi {node-1:3}</pre>
+</section>
+<section class="card" id="d11">
+  <h2><span>11. Trên Kubernetes</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart TB
+    ING[&quot;Ingress kvstore.localtest.me&quot;] --&gt; WEB[&quot;Deployment web (nginx)&quot;]
+    WEB -- &quot;kv.sd-ch06.svc… (mọi pod)&quot; --&gt; HS[&quot;Headless Service kv&quot;]
+    WEB -- &quot;kv-2.kv.sd-ch06.svc… (một pod)&quot; --&gt; P2
+    HS --&gt; P0[&quot;kv-0&quot;] &amp; P1[&quot;kv-1&quot;] &amp; P2[&quot;kv-2&quot;] &amp; P3[&quot;kv-3&quot;] &amp; P4[&quot;kv-4&quot;]
+    P0 --- V0[(&quot;PVC data-kv-0&quot;)]
+    P1 --- V1[(&quot;PVC data-kv-1&quot;)]
+    P2 --- V2[(&quot;PVC data-kv-2&quot;)]
+    P3 --- V3[(&quot;PVC data-kv-3&quot;)]
+    P4 --- V4[(&quot;PVC data-kv-4&quot;)]</pre>
+</section>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/svg-pan-zoom@3.6.2/dist/svg-pan-zoom.min.js"></script>
+<script type="module">
+  import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+  mermaid.initialize({ startOnLoad: false, theme: "default", securityLevel: "strict" });
+  const cards = document.querySelectorAll(".card");
+  for (const [i, card] of cards.entries()) {
+    const stage = card.querySelector(".stage");
+    const code = card.querySelector(".src").textContent;
+    try {
+      const { svg } = await mermaid.render("d" + i, code);
+      stage.innerHTML = svg;
+      const el = stage.querySelector("svg");
+      el.removeAttribute("style");
+      const pz = svgPanZoom(el, { zoomEnabled: true, controlIconsEnabled: false, fit: true, center: true, minZoom: 0.2, maxZoom: 20, zoomScaleSensitivity: 0.3 });
+      const reset = () => { pz.resize(); pz.fit(); pz.center(); };
+      card.querySelector("[data-a=in]").onclick = () => pz.zoomIn();
+      card.querySelector("[data-a=out]").onclick = () => pz.zoomOut();
+      card.querySelector("[data-a=reset]").onclick = reset;
+      card.querySelector("[data-a=full]").onclick = async () => {
+        if (document.fullscreenElement) await document.exitFullscreen();
+        else await card.requestFullscreen();
+      };
+      card.addEventListener("fullscreenchange", () => setTimeout(reset, 50));
+      window.addEventListener("resize", () => pz.resize());
+    } catch (e) {
+      stage.textContent = "Không vẽ được sơ đồ: " + e.message;
+    }
+  }
+</script>
+</body>
+</html>

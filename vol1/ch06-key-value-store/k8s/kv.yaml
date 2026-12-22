@@ -1,0 +1,83 @@
+# Five peer nodes. A StatefulSet gives each one a stable name (kv-0 … kv-4), a stable DNS
+# name through the headless Service and its own disk that survives a restart.
+apiVersion: v1
+kind: Service
+metadata:
+  name: kv
+  labels: { app: kv }
+spec:
+  clusterIP: None                 # headless: one DNS record per pod, kv-0.kv.sd-ch06.svc...
+  publishNotReadyAddresses: true  # peers must find each other while they start up
+  selector: { app: kv }
+  ports:
+    - { name: http, port: 7000, targetPort: http }
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: kv
+spec:
+  serviceName: kv
+  replicas: 5
+  podManagementPolicy: Parallel   # nodes are peers, no start order needed
+  selector:
+    matchLabels: { app: kv }
+  template:
+    metadata:
+      labels: { app: kv }
+    spec:
+      securityContext: { runAsNonRoot: true, runAsUser: 10001, fsGroup: 10001 }
+      affinity:
+        podAntiAffinity:          # spread copies across machines when the cluster has several
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels: { app: kv }
+      containers:
+        - name: kvnode
+          image: sd-ch06/kvnode:dev
+          imagePullPolicy: IfNotPresent
+          ports:
+            - { name: http, containerPort: 7000 }
+          env:
+            - name: NAME
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
+            # Static membership: the ring must be the same on every node.
+            - name: SEEDS
+              value: "kv-0=http://kv-0.kv.sd-ch06.svc.cluster.local:7000,kv-1=http://kv-1.kv.sd-ch06.svc.cluster.local:7000,kv-2=http://kv-2.kv.sd-ch06.svc.cluster.local:7000,kv-3=http://kv-3.kv.sd-ch06.svc.cluster.local:7000,kv-4=http://kv-4.kv.sd-ch06.svc.cluster.local:7000"
+            - { name: N, value: "3" }
+            - { name: R, value: "2" }
+            - { name: W, value: "2" }
+            - { name: FAIL_AFTER, value: "5s" }
+            - { name: ANTI_ENTROPY_EVERY, value: "60s" }
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 10
+            failureThreshold: 3
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { memory: 256Mi }
+          volumeMounts:
+            - { name: data, mountPath: /data }
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests: { storage: 1Gi }
+---
+# With N=3 and W=2, losing one node at a time keeps every key writable,
+# so voluntary disruptions (node drains, upgrades) take one pod at a time.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: kv
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: { app: kv }
