@@ -1,0 +1,71 @@
+# Vol 2, ch 8: email service "Ô Thư".
+#   docker compose up --build -d     then open http://localhost:3008
+# Both the SMTP front door and the Python services share the "blobs" volume,
+# because they read and write the same raw messages and attachments.
+x-app-env: &app-env
+  DATABASE_URL: postgresql://othu:othu@postgres:5432/othu
+  REDIS_URL: redis://redis:6379/0
+  BLOB_DIR: /blobs
+  XA_URL: http://xa:8095
+  MX_TABLE: xa.test=xa:2526
+  SECRET: chi-de-hoc-doi-khi-chay-that
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment: { POSTGRES_USER: othu, POSTGRES_PASSWORD: othu, POSTGRES_DB: othu }
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U othu"]
+      interval: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]   # the inbound stream must survive a restart
+    volumes: [redisdata:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      retries: 20
+
+  smtp-in:
+    build: ./mta
+    command: ["smtp-in"]
+    environment: { REDIS_ADDR: "redis:6379", BLOB_DIR: /blobs, LISTEN: ":2525" }
+    volumes: [blobs:/blobs]
+    ports: ["2525:2525"]          # try it with: nc localhost 2525
+    depends_on: { redis: { condition: service_healthy } }
+
+  xa:
+    build: ./mta
+    command: ["xa"]
+    environment: { SMTP_LISTEN: ":2526", HTTP_LISTEN: ":8095", OTHU_SMTP: "smtp-in:2525" }
+    depends_on: [smtp-in]
+
+  api:
+    build: ./app
+    environment: *app-env
+    volumes: [blobs:/blobs]
+    deploy: { replicas: 2 }
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+
+  worker:
+    build: ./app
+    command: ["python", "-m", "othu.worker"]
+    environment: *app-env
+    volumes: [blobs:/blobs]
+    deploy: { replicas: 2 }
+    depends_on: [api]
+
+  web:
+    build: ./web
+    ports: ["3008:80"]
+    depends_on: [api]
+
+volumes:
+  pgdata:
+  redisdata:
+  blobs:

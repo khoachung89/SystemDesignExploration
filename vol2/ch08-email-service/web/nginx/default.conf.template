@@ -1,0 +1,35 @@
+# Serves the UI and forwards /api to the API replicas.
+upstream api {
+    zone api 64k;
+    server ${API_HOST}:8000 resolve;
+}
+
+server {
+    listen 80;
+    resolver ${NGINX_LOCAL_RESOLVERS} valid=5s ipv6=off;
+    root /usr/share/nginx/html;
+    client_max_body_size 11m;      # attachments up to 10 MB, plus a little
+
+    location / {
+        try_files $uri /index.html;
+    }
+
+    # Live updates: keep the stream open and pass each event through at once.
+    location = /api/events {
+        proxy_pass http://api;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_buffering off;
+        proxy_read_timeout 1h;
+    }
+
+    # Only the web app talks to /api. The lab endpoints are here because this
+    # is a learning project; a real deployment would not expose them.
+    location /api/ {
+        proxy_pass http://api;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_request_buffering off;   # stream uploads to the API
+        proxy_read_timeout 60s;
+    }
+}

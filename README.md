@@ -57,7 +57,7 @@ python3 tools/build_diagrams_html.py vol1/<thư-mục-chương>/README.md
 | 5 | [Giám sát số liệu và cảnh báo: kho chuỗi thời gian tự viết (nén, WAL, gộp theo phút), thu thập kéo chia phần, hàng đợi, luật cảnh báo](vol2/ch05-metrics-monitoring/) · TSDB và dàn dịch vụ giả lập Go (chỉ thư viện chuẩn), Python FastAPI + PostgreSQL, Redis Streams, React, k8s StatefulSet | ✅ Xong |
 | 6 | [Tổng hợp lượt click quảng cáo: cửa sổ theo thời điểm sự kiện, watermark, lọc trùng và bot, checkpoint trong một giao dịch, đối soát và tính lại theo lô](vol2/ch06-ad-click-aggregation/) · Go (chỉ thư viện chuẩn) ingest và bộ sinh click, Rust bộ tổng hợp, Redis Streams, Python FastAPI + PostgreSQL, React, k8s StatefulSet | ✅ Xong |
 | 7 | [Đặt phòng khách sạn: tồn kho theo đêm, bán vượt có kiểm soát, 4 cách giữ phòng khi tranh chấp, khoá chống trùng khi đặt và khi thu tiền, giữ phòng có hạn, chia shard theo khách sạn](vol2/ch07-hotel-reservation/) · TypeScript Fastify ×2, Python FastAPI (thanh toán giả lập), PostgreSQL 2 shard, Redis, Next.js, nginx, k8s (StatefulSet shard, HPA) | ✅ Xong |
-| 8 | Distributed email service | ⏳ |
+| 8 | [Dịch vụ email: cửa SMTP chỉ cất rồi xếp hàng, hàng đợi gửi đi có thử lại và trả thư, gom hội thoại theo Message-ID, lưu tệp một lần theo SHA-256, chia bảng theo người dùng, tìm kiếm không dấu, thư mới hiện ngay bằng SSE](vol2/ch08-email-service/) · Go (chỉ thư viện chuẩn) cửa SMTP và nhà cung cấp giả lập, Python FastAPI + worker, PostgreSQL phân vùng, Redis Streams + pub/sub, React, nginx, k8s HPA | ✅ Xong |
 | 9 | S3-like object storage | ⏳ |
 | 10 | Real-time gaming leaderboard | ⏳ |
 | 11 | Payment system | ⏳ |

@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chương 8 · Dịch vụ email (&quot;Ô Thư&quot;) · sơ đồ</title>
+<style>
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: #f4f6f8; color: #1f2933; }
+  header { padding: 20px 28px 4px; }
+  header h1 { margin: 0 0 4px; font-size: 1.4rem; }
+  header p { margin: 0; color: #6b7280; font-size: .9rem; }
+  nav { padding: 8px 28px; display: flex; flex-wrap: wrap; gap: 6px; }
+  nav a { font-size: .8rem; background: #fff; border: 1px solid #d1d5db; border-radius: 999px; padding: 3px 10px; color: #1f2933; text-decoration: none; }
+  main { padding: 8px 28px 40px; display: grid; gap: 20px; }
+  .card { background: #fff; border-radius: 10px; box-shadow: 0 1px 3px rgba(0,0,0,.08); overflow: hidden; }
+  .card h2 { font-size: 1rem; margin: 0; padding: 12px 16px; border-bottom: 1px solid #eef0f3; display: flex; justify-content: space-between; align-items: center; }
+  .tools button { border: 1px solid #d1d5db; background: #fff; border-radius: 6px; width: 30px; height: 28px; cursor: pointer; font-size: .95rem; margin-left: 4px; }
+  .tools button:hover { background: #eef2f7; }
+  .stage { height: 520px; cursor: grab; }
+  .stage:active { cursor: grabbing; }
+  .stage svg { width: 100%; height: 100%; max-width: none !important; }
+  .card:fullscreen { display: flex; flex-direction: column; border-radius: 0; }
+  .card:fullscreen .stage { flex: 1; height: auto; }
+  .src { display: none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Chương 8 · Dịch vụ email (&quot;Ô Thư&quot;)</h1>
+  <p>Cuộn chuột để phóng to/thu nhỏ, kéo để di chuyển, ⛶ để xem toàn màn hình, ⟲ để về ban đầu. Sinh tự động từ README.md.</p>
+</header>
+<nav><a href="#d1">2. Các thành phần</a><a href="#d2">3. Đường vào: từ máy chủ khác tới hộp thư</a><a href="#d3">4. Đường ra: hàng đợi gửi đi, thử lại và trả thư</a><a href="#d4">5. Gom thư thành hội thoại</a><a href="#d5">6. Mô hình dữ liệu</a><a href="#d6">7. Lưu tệp một lần, nhiều người dùng chung</a><a href="#d7">11. Thư mới hiện ngay: Server-Sent Events</a><a href="#d8">giao diện ở NodePort 30308, cửa SMTP ở NodePort 30425</a></nav>
+<main>
+<section class="card" id="d1">
+  <h2><span>2. Các thành phần</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart LR
+  subgraph net[&quot;Internet (giả lập)&quot;]
+    XA[&quot;xa.test&lt;br/&gt;Go&quot;]
+  end
+  subgraph othu[&quot;Ô Thư&quot;]
+    SMTP[&quot;smtp-in&lt;br/&gt;Go, cổng 2525&quot;]
+    BLOB[(&quot;Kho tệp&lt;br/&gt;SHA-256&quot;)]
+    RS[(&quot;Redis&lt;br/&gt;stream mail:in&lt;br/&gt;tập users, pub/sub&quot;)]
+    W[&quot;worker ×2&lt;br/&gt;Python&quot;]
+    PG[(&quot;PostgreSQL&lt;br/&gt;messages chia 4 phân vùng&lt;br/&gt;outbound&quot;)]
+    API[&quot;api ×2&lt;br/&gt;FastAPI&quot;]
+    WEB[&quot;web&lt;br/&gt;React + nginx&quot;]
+  end
+  U([&quot;Người dùng&quot;]) --&gt; WEB --&gt; API
+  XA -- &quot;SMTP vào&quot; --&gt; SMTP
+  SMTP --&gt; BLOB
+  SMTP -- &quot;XADD&quot; --&gt; RS
+  SMTP -. &quot;SISMEMBER users&quot; .-&gt; RS
+  RS -- &quot;XREADGROUP&quot; --&gt; W
+  W --&gt; PG
+  W --&gt; BLOB
+  W -- &quot;SMTP ra&quot; --&gt; XA
+  API --&gt; PG
+  API --&gt; BLOB
+  API -- &quot;PUBLISH / SUBSCRIBE&quot; --&gt; RS
+  W -- &quot;PUBLISH evt:user&quot; --&gt; RS</pre>
+</section>
+<section class="card" id="d2">
+  <h2><span>3. Đường vào: từ máy chủ khác tới hộp thư</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">sequenceDiagram
+  participant X as xa.test
+  participant S as smtp-in
+  participant R as Redis
+  participant B as Kho tệp
+  participant W as worker
+  participant P as PostgreSQL
+  participant UI as Trình duyệt
+  X-&gt;&gt;S: EHLO, MAIL FROM ban.be@xa.test
+  X-&gt;&gt;S: RCPT TO lan@othu.test
+  S-&gt;&gt;R: SISMEMBER users lan@othu.test
+  R--&gt;&gt;S: có
+  S--&gt;&gt;X: 250
+  X-&gt;&gt;S: DATA ... thư thô ... &quot;.&quot;
+  S-&gt;&gt;B: ghi thư thô (tên = SHA-256)
+  S-&gt;&gt;R: XADD mail:in (khoá tệp, người nhận, mã hàng đợi)
+  S--&gt;&gt;X: 250 queued as 6245983E6960
+  W-&gt;&gt;R: XREADGROUP filers
+  W-&gt;&gt;B: đọc thư thô
+  W-&gt;&gt;W: phân tích, chấm điểm rác
+  W-&gt;&gt;P: INSERT vào hộp thư (inbox hoặc spam)
+  W-&gt;&gt;R: XACK, PUBLISH evt:lan
+  R--&gt;&gt;UI: SSE &quot;có thư mới&quot;</pre>
+</section>
+<section class="card" id="d3">
+  <h2><span>4. Đường ra: hàng đợi gửi đi, thử lại và trả thư</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">stateDiagram-v2
+  [*] --&gt; queued: API ghi dòng outbound
+  queued --&gt; sending: worker lấy (FOR UPDATE SKIP LOCKED)
+  deferred --&gt; sending: tới giờ thử lại
+  sending --&gt; sent: 2xx
+  sending --&gt; deferred: 4xx và còn lượt
+  sending --&gt; bounced: 5xx, không có MX, hoặc 4xx đã hết lượt
+  sending --&gt; deferred: worker chết, quá 2 phút không xong
+  bounced --&gt; [*]: thư trả về vào hộp người gửi
+  sent --&gt; [*]</pre>
+</section>
+<section class="card" id="d4">
+  <h2><span>5. Gom thư thành hội thoại</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart TD
+  A[&quot;Thư mới đến cho người U&quot;] --&gt; B{&quot;Có In-Reply-To&lt;br/&gt;hoặc References?&quot;}
+  B -- &quot;không&quot; --&gt; N[&quot;Tạo thread_id mới&quot;]
+  B -- &quot;có&quot; --&gt; C{&quot;Một trong các ID đó&lt;br/&gt;có trong thread_index của U?&quot;}
+  C -- &quot;có&quot; --&gt; T[&quot;Dùng thread_id đã có&quot;]
+  C -- &quot;không&quot; --&gt; N
+  T --&gt; I[&quot;Ghi Message-ID của thư này&lt;br/&gt;vào thread_index của U&quot;]
+  N --&gt; I</pre>
+</section>
+<section class="card" id="d5">
+  <h2><span>6. Mô hình dữ liệu</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">erDiagram
+  users ||--o{ messages : &quot;có&quot;
+  users ||--o{ thread_index : &quot;có&quot;
+  users ||--o{ outbound : &quot;gửi&quot;
+  messages ||--o{ attachments : &quot;đính kèm&quot;
+  blobs ||--o{ attachments : &quot;nội dung&quot;
+  blobs ||--o{ messages : &quot;thư thô&quot;
+  users { int id PK
+          text address
+          text name }
+  messages { int user_id PK
+             bigint id PK
+             bigint thread_id
+             text folder
+             text subject
+             text body
+             text message_id_hdr
+             text raw_blob
+             text dedup_key
+             tsvector fts }
+  thread_index { int user_id PK
+                 text message_id_hdr PK
+                 bigint thread_id }
+  attachments { int user_id PK
+                bigint message_id PK
+                int idx PK
+                text filename
+                text blob }
+  blobs { text key PK
+          int size
+          int refs }
+  outbound { bigint id PK
+             int user_id
+             text rcpt
+             text status
+             int attempts
+             timestamptz next_at }</pre>
+</section>
+<section class="card" id="d6">
+  <h2><span>7. Lưu tệp một lần, nhiều người dùng chung</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart LR
+  L[&quot;Lan gửi 1 thư&lt;br/&gt;+ tệp 1,5 MB&lt;br/&gt;cho 200 người&quot;] --&gt; R[&quot;Thư thô 2 MB&lt;br/&gt;SHA-256 = 9f…&quot;]
+  L --&gt; A[&quot;Tệp 1,5 MB&lt;br/&gt;SHA-256 = 35…&quot;]
+  R --&gt; D1[(&quot;1 tệp trên đĩa&lt;br/&gt;refs = 201&quot;)]
+  A --&gt; D2[(&quot;1 tệp trên đĩa&lt;br/&gt;refs = 200&quot;)]
+  D1 -.-&gt; M1[&quot;200 hộp thư nhận&lt;br/&gt;+ 1 hộp Đã gửi&quot;]
+  D2 -.-&gt; M1</pre>
+</section>
+<section class="card" id="d7">
+  <h2><span>11. Thư mới hiện ngay: Server-Sent Events</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">sequenceDiagram
+  participant B as Trình duyệt của Minh
+  participant N as nginx
+  participant A as api (bản bất kỳ)
+  participant R as Redis
+  participant W as worker
+  B-&gt;&gt;N: GET /api/events?token=...
+  N-&gt;&gt;A: giữ kết nối mở, không đệm
+  A-&gt;&gt;R: SUBSCRIBE evt:minh
+  A--&gt;&gt;B: event hello
+  W-&gt;&gt;R: PUBLISH evt:minh {&quot;type&quot;:&quot;new&quot;}
+  R--&gt;&gt;A: tin nhắn
+  A--&gt;&gt;B: data {&quot;type&quot;:&quot;new&quot;,&quot;folder&quot;:&quot;inbox&quot;}
+  B-&gt;&gt;N: GET /api/threads (tải lại danh sách)
+  Note over A,B: 15 giây không có gì thì gửi một dòng chú thích để proxy không cắt kết nối</pre>
+</section>
+<section class="card" id="d8">
+  <h2><span>giao diện ở NodePort 30308, cửa SMTP ở NodePort 30425</span><span class="tools">
+    <button data-a="in" title="Phóng to">+</button><button data-a="out" title="Thu nhỏ">−</button><button data-a="reset" title="Về ban đầu">⟲</button><button data-a="full" title="Toàn màn hình">⛶</button>
+  </span></h2>
+  <div class="stage"></div>
+  <pre class="src">flowchart TB
+  subgraph ns[&quot;namespace sd-v2-ch08&quot;]
+    SVCW[&quot;Service web&lt;br/&gt;NodePort 30308&quot;] --&gt; WEB[&quot;Deployment web&quot;]
+    WEB --&gt; SVCA[&quot;Service api&quot;] --&gt; API[&quot;Deployment api&lt;br/&gt;HPA 2–6&quot;]
+    SVCS[&quot;Service smtp-in&lt;br/&gt;NodePort 30425&quot;] --&gt; SMTP[&quot;Deployment smtp-in ×2&quot;]
+    XA[&quot;Deployment xa ×1&quot;] --&gt; SVCS
+    WK[&quot;Deployment worker&lt;br/&gt;HPA 2–8&quot;]
+    PG[(&quot;StatefulSet postgres&quot;)]
+    RD[(&quot;StatefulSet redis&lt;br/&gt;appendonly&quot;)]
+    PVC[(&quot;PVC blobs&quot;)]
+    API --&gt; PG
+    API --&gt; RD
+    WK --&gt; PG
+    WK --&gt; RD
+    WK --&gt; XA
+    SMTP --&gt; RD
+    SMTP --&gt; PVC
+    API --&gt; PVC
+    WK --&gt; PVC
+  end</pre>
+</section>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/svg-pan-zoom@3.6.2/dist/svg-pan-zoom.min.js"></script>
+<script type="module">
+  import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+  mermaid.initialize({ startOnLoad: false, theme: "default", securityLevel: "strict" });
+  const cards = document.querySelectorAll(".card");
+  for (const [i, card] of cards.entries()) {
+    const stage = card.querySelector(".stage");
+    const code = card.querySelector(".src").textContent;
+    try {
+      const { svg } = await mermaid.render("d" + i, code);
+      stage.innerHTML = svg;
+      const el = stage.querySelector("svg");
+      el.removeAttribute("style");
+      const pz = svgPanZoom(el, { zoomEnabled: true, controlIconsEnabled: false, fit: true, center: true, minZoom: 0.2, maxZoom: 20, zoomScaleSensitivity: 0.3 });
+      const reset = () => { pz.resize(); pz.fit(); pz.center(); };
+      card.querySelector("[data-a=in]").onclick = () => pz.zoomIn();
+      card.querySelector("[data-a=out]").onclick = () => pz.zoomOut();
+      card.querySelector("[data-a=reset]").onclick = reset;
+      card.querySelector("[data-a=full]").onclick = async () => {
+        if (document.fullscreenElement) await document.exitFullscreen();
+        else await card.requestFullscreen();
+      };
+      card.addEventListener("fullscreenchange", () => setTimeout(reset, 50));
+      window.addEventListener("resize", () => pz.resize());
+    } catch (e) {
+      stage.textContent = "Không vẽ được sơ đồ: " + e.message;
+    }
+  }
+</script>
+</body>
+</html>

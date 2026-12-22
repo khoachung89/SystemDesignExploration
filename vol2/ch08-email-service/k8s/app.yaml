@@ -1,0 +1,175 @@
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: othu, namespace: sd-v2-ch08 }
+data:
+  REDIS_URL: redis://redis:6379/0
+  REDIS_ADDR: redis:6379
+  BLOB_DIR: /blobs
+  XA_URL: http://xa:8095
+  MX_TABLE: xa.test=xa:2526
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: smtp-in, namespace: sd-v2-ch08 }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: smtp-in } }
+  template:
+    metadata: { labels: { app: smtp-in } }
+    spec:
+      containers:
+        - name: smtp-in
+          image: sd-v2-ch08-mta:latest
+          imagePullPolicy: IfNotPresent
+          command: ["smtp-in"]
+          envFrom: [{ configMapRef: { name: othu } }]
+          ports: [{ containerPort: 2525 }]
+          readinessProbe:
+            tcpSocket: { port: 2525 }
+            periodSeconds: 5
+          volumeMounts: [{ name: blobs, mountPath: /blobs }]
+          resources:
+            requests: { cpu: 50m, memory: 32Mi }
+            limits: { memory: 128Mi }
+      volumes: [{ name: blobs, persistentVolumeClaim: { claimName: blobs } }]
+---
+# Outside servers reach this port. On a real cluster it would be a
+# LoadBalancer on port 25 with the domain's MX record pointing at it.
+apiVersion: v1
+kind: Service
+metadata: { name: smtp-in, namespace: sd-v2-ch08 }
+spec:
+  type: NodePort
+  selector: { app: smtp-in }
+  ports: [{ port: 2525, nodePort: 30425 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: xa, namespace: sd-v2-ch08 }
+spec:
+  replicas: 1   # keeps its inbox in memory, so exactly one
+  selector: { matchLabels: { app: xa } }
+  template:
+    metadata: { labels: { app: xa } }
+    spec:
+      containers:
+        - name: xa
+          image: sd-v2-ch08-mta:latest
+          imagePullPolicy: IfNotPresent
+          command: ["xa"]
+          env:
+            - { name: SMTP_LISTEN, value: ":2526" }
+            - { name: HTTP_LISTEN, value: ":8095" }
+            - { name: OTHU_SMTP, value: "smtp-in:2525" }
+          ports: [{ containerPort: 2526 }, { containerPort: 8095 }]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: xa, namespace: sd-v2-ch08 }
+spec:
+  selector: { app: xa }
+  ports: [{ name: smtp, port: 2526 }, { name: http, port: 8095 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: api, namespace: sd-v2-ch08 }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: api } }
+  template:
+    metadata: { labels: { app: api } }
+    spec:
+      containers:
+        - name: api
+          image: sd-v2-ch08-app:latest
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - configMapRef: { name: othu }
+            - secretRef: { name: othu }
+          ports: [{ containerPort: 8000 }]
+          readinessProbe:
+            httpGet: { path: /api/healthz, port: 8000 }
+            periodSeconds: 5
+          volumeMounts: [{ name: blobs, mountPath: /blobs }]
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits: { memory: 384Mi }
+      volumes: [{ name: blobs, persistentVolumeClaim: { claimName: blobs } }]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: api, namespace: sd-v2-ch08 }
+spec:
+  selector: { app: api }
+  ports: [{ port: 8000 }]
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: { name: api, namespace: sd-v2-ch08 }
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: api }
+  minReplicas: 2
+  maxReplicas: 6
+  metrics:
+    - type: Resource
+      resource: { name: cpu, target: { type: Utilization, averageUtilization: 70 } }
+---
+# Workers scale on CPU here. Scaling on the length of the inbound stream
+# would follow the real backlog better; that needs an add-on such as KEDA.
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: worker, namespace: sd-v2-ch08 }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: worker } }
+  template:
+    metadata: { labels: { app: worker } }
+    spec:
+      containers:
+        - name: worker
+          image: sd-v2-ch08-app:latest
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "othu.worker"]
+          envFrom:
+            - configMapRef: { name: othu }
+            - secretRef: { name: othu }
+          volumeMounts: [{ name: blobs, mountPath: /blobs }]
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits: { memory: 384Mi }
+      volumes: [{ name: blobs, persistentVolumeClaim: { claimName: blobs } }]
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: { name: worker, namespace: sd-v2-ch08 }
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: worker }
+  minReplicas: 2
+  maxReplicas: 8
+  metrics:
+    - type: Resource
+      resource: { name: cpu, target: { type: Utilization, averageUtilization: 70 } }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: web, namespace: sd-v2-ch08 }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: web } }
+  template:
+    metadata: { labels: { app: web } }
+    spec:
+      containers:
+        - name: web
+          image: sd-v2-ch08-web:latest
+          imagePullPolicy: IfNotPresent
+          env: [{ name: API_HOST, value: api.sd-v2-ch08.svc.cluster.local }]
+          ports: [{ containerPort: 80 }]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: web, namespace: sd-v2-ch08 }
+spec:
+  type: NodePort
+  selector: { app: web }
+  ports: [{ port: 80, nodePort: 30308 }]
