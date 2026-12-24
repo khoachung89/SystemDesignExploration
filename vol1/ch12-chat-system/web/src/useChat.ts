@@ -2,6 +2,7 @@
 // and local state for conversations and messages.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, Conv, Msg, wsUrl } from "./api";
+import { Outbox } from "./outbox";
 
 export type ConnState = "connecting" | "open" | "reconnecting" | "closed";
 export type LogLine = { at: number; text: string };
@@ -22,7 +23,7 @@ export function useChat(userId: number) {
   const alive = useRef(true);
   const tokenRef = useRef("");
   const lastSeq = useRef<Record<number, number>>({});
-  const outbox = useRef<{ conv: number; cid: string; text: string }[]>([]);
+  const outbox = useRef(new Outbox());
 
   const note = useCallback((text: string) => setLog((l) => [{ at: Date.now(), text }, ...l].slice(0, 40)), []);
 
@@ -62,8 +63,8 @@ export function useChat(userId: number) {
     const cid = `${userId}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     setPending((p) => ({ ...p, [conv]: [...(p[conv] ?? []), { cid, text, ts: Date.now() }] }));
     const frame = { conv, cid, text };
+    outbox.current.add(frame); // kept until the ack: sending is not the same as arriving
     if (ws.current?.readyState === WebSocket.OPEN) ws.current.send(JSON.stringify({ t: "send", ...frame }));
-    else outbox.current.push(frame); // sent after reconnecting; the cid makes a retry safe
   }, [userId]);
 
   const raw = useCallback((obj: unknown) => {
@@ -104,7 +105,7 @@ export function useChat(userId: number) {
           retry = 0;
           setState("open");
           note(`đã kết nối tới ${d.server}`);
-          for (const f of outbox.current.splice(0)) sock.send(JSON.stringify({ t: "send", ...f }));
+          for (const f of outbox.current.all()) sock.send(JSON.stringify({ t: "send", ...f }));
           void catchUp();
           pingTimer = window.setInterval(() => sock.readyState === WebSocket.OPEN && sock.send('{"t":"ping"}'), 10000);
         };
@@ -155,6 +156,7 @@ export function useChat(userId: number) {
           });
           break;
         case "ack":
+          outbox.current.done(m.cid);
           if (m.duplicate) note(`server nhận ra tin ${m.cid.slice(-5)} bị gửi lại, không lưu thêm`);
           break;
         case "typing":

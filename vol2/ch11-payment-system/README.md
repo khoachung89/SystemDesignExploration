@@ -74,7 +74,7 @@ sequenceDiagram
 
 Ba chỗ đáng dừng lại:
 
-- **Đơn được lưu trước khi gọi cổng thanh toán.** Nếu API chết ngay lúc đang gọi, vòng lặp nền tìm thấy đơn `created` và gọi lại. Lần gọi lại an toàn vì `merchant_ref` là id đơn: cổng thanh toán thấy mã cũ thì trả lại đúng phiên cũ, không tạo phiên thứ hai.
+- **Đơn được lưu trước khi gọi cổng thanh toán.** Dòng đơn được lưu kèm luôn giờ thử lại (`next_try_at` = bây giờ + 15 giây). Nếu API chết ngay lúc đang gọi, quá giờ đó vòng lặp nền tìm thấy đơn `created` và gọi lại. Lần gọi lại an toàn vì `merchant_ref` là id đơn: cổng thanh toán thấy mã cũ thì trả lại đúng phiên cũ, không tạo phiên thứ hai.
 - **Trình duyệt quay về không có nghĩa là đã trả.** Trang `/ket-qua/...` chỉ hiển thị; trạng thái thật đến từ webhook (hoặc từ việc tự hỏi lại, mục 6). Kẻ gian có thể gõ thẳng địa chỉ trang kết quả.
 - **Ghi sổ tách khỏi việc nhận webhook.** Webhook chỉ đổi trạng thái và để lại một dòng outbox. Ghi sổ là việc của vòng lặp nền. Webhook vì thế trả lời nhanh, và việc ghi sổ có thể thử lại mà không bắt cổng thanh toán gửi lại.
 

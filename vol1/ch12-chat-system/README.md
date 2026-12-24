@@ -112,7 +112,7 @@ sequenceDiagram
 
 Ba quyết định đáng chú ý:
 
-1. **`cid` do client tạo** (client id của tin). Mạng rớt ngay sau khi gửi thì client không biết tin đã tới chưa, nên gửi lại với cùng `cid`. Ràng buộc `UNIQUE (conv_id, sender_id, client_id)` trong PostgreSQL đảm bảo chỉ lưu một lần; server trả ack `duplicate=true` kèm số thứ tự cũ.
+1. **`cid` do client tạo** (client id của tin). Mạng rớt ngay sau khi gửi thì client không biết tin đã tới chưa, nên client giữ mọi tin trong hàng chờ (`web/src/outbox.ts`) cho tới khi có ack, và nối lại xong thì gửi lại với cùng `cid`. Ràng buộc `UNIQUE (conv_id, sender_id, client_id)` trong PostgreSQL đảm bảo chỉ lưu một lần; server trả ack `duplicate=true` kèm số thứ tự cũ.
 2. **Số thứ tự theo từng cuộc trò chuyện** (`seq`), không dùng thời gian. Giờ trên các máy lệch nhau vài ms là đủ đảo thứ tự hai tin gửi sát nhau. `INCR` của Redis là nguyên tử nên hai server cùng nhận tin cho một cuộc trò chuyện vẫn ra 41, 42 không trùng. Khi Redis mất khoá `seq:<conv>` (khởi động lại), server lấy `max(seq)` trong PostgreSQL để đặt lại bằng `SET NX`.
 3. **Lưu rồi mới phát**. Ack chỉ gửi sau khi tin đã nằm trong PostgreSQL, nên ack nghĩa là "tin sẽ không mất". Pub/sub của Redis thì *không* đảm bảo giao: người nhận đang mất mạng sẽ lỡ tin đó, và sẽ lấy bù theo `seq` (mục 6).
 
@@ -125,7 +125,7 @@ flowchart TD
   B -->|"khác: mạng rớt"| D["chờ 0.3s, 0.6s, 1.2s… tối đa 5s, có ngẫu nhiên"]
   D --> C
   C --> E["mở WebSocket tới server mới"]
-  E --> F["gửi lại các tin còn trong hàng chờ (cùng cid)"]
+  E --> F["gửi lại mọi tin chưa có ack (cùng cid)"]
   F --> G["với mỗi cuộc trò chuyện đã mở: GET /api/messages?after=seq cuối"]
   G --> H["gộp theo seq, bỏ trùng"]
 ```

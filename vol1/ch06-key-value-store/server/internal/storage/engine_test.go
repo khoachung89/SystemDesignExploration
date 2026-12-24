@@ -2,6 +2,8 @@ package storage
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/khoachung89/systemdesignexploration/vol1/ch06-key-value-store/server/internal/vclock"
@@ -52,6 +54,39 @@ func TestEngineSurvivesRestartAndFlushes(t *testing.T) {
 	}
 	if e2.Stats().BloomSkips == 0 {
 		t.Fatal("bloom filter should have skipped at least one SSTable")
+	}
+}
+
+func TestTornWALLineDoesNotEatTheNextWrite(t *testing.T) {
+	dir := t.TempDir()
+	put := func(k string) {
+		e, err := Open(dir, 10, 3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer e.wal.Close()
+		if _, err := e.Merge(k, []Version{v(k, vclock.Clock{}.Increment("n1"))}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("a")
+	// power cut in the middle of an append
+	f, err := os.OpenFile(filepath.Join(dir, "wal.jsonl"), os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.WriteString(`{"key":"half","vers`)
+	f.Close()
+	put("b")
+	e, err := Open(dir, 10, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.wal.Close()
+	for _, k := range []string{"a", "b"} {
+		if got, err := e.Get(k); err != nil || len(got) != 1 {
+			t.Fatalf("%s lost: %+v %v", k, got, err)
+		}
 	}
 }
 

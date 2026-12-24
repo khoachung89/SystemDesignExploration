@@ -80,11 +80,11 @@
   <div class="stage"></div>
   <pre class="src">flowchart LR
     subgraph Redis
-        Q1[&quot;q:news.test&lt;br/&gt;(list URL)&quot;]
+        Q1[&quot;q:news.test (ZSET)&lt;br/&gt;URL, điểm = độ ưu tiên&quot;]
         Q2[&quot;q:shop.test&quot;]
         Q3[&quot;q:slow.test&quot;]
         Z[&quot;hosts:ready (ZSET)&lt;br/&gt;news.test → 10:00:00.200&lt;br/&gt;shop.test → 10:00:00.150&lt;br/&gt;slow.test → 10:00:01.000&quot;]
-        BZ[&quot;hosts:busy (HASH)&lt;br/&gt;host → crawler, hạn thuê&quot;]
+        BZ[&quot;hosts:busy, hosts:inflight (HASH)&lt;br/&gt;host → lượt thuê, URL đang tải&quot;]
     end
     W[&quot;crawler&quot;] --&gt;|&quot;TAKE (Lua): host có điểm ≤ bây giờ,&lt;br/&gt;chuyển sang busy, lấy 1 URL&quot;| Z
     W --&gt;|&quot;RELEASE (Lua): điểm = bây giờ + delay&quot;| Z</pre>

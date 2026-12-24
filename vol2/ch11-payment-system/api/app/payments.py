@@ -26,6 +26,11 @@ ALLOWED = {
 }
 
 
+# How long the request (or worker) that owns a 'created' row has before the
+# worker may try it. Longer than the provider timeout (5 s).
+CREATE_LEASE = timedelta(seconds=15)
+
+
 class Conflict(Exception):
     pass
 
@@ -46,9 +51,9 @@ def create_checkout(idem_key: str, buyer: str, items: list[dict]) -> tuple[dict,
     amount = sum(i["amount"] for i in items)
     with pool.connection() as c:
         cur = c.cursor()
-        cur.execute("""INSERT INTO checkouts (id, idem_key, request_hash, buyer, amount, status)
-                       VALUES (%s,%s,%s,%s,%s,'created') ON CONFLICT (idem_key) DO NOTHING""",
-                    (cid, idem_key, h, buyer, amount))
+        cur.execute("""INSERT INTO checkouts (id, idem_key, request_hash, buyer, amount, status, next_try_at)
+                       VALUES (%s,%s,%s,%s,%s,'created', now()+%s) ON CONFLICT (idem_key) DO NOTHING""",
+                    (cid, idem_key, h, buyer, amount, CREATE_LEASE))
         if cur.rowcount == 0:
             c.rollback()
             old = cur.execute("SELECT * FROM checkouts WHERE idem_key = %s", (idem_key,)).fetchone()
@@ -58,8 +63,9 @@ def create_checkout(idem_key: str, buyer: str, items: list[dict]) -> tuple[dict,
         for i in items:
             cur.execute("INSERT INTO payment_orders (id, checkout_id, seller_id, amount) VALUES (%s,%s,%s,%s)",
                         (uuid.uuid4(), cid, i["seller_id"], i["amount"]))
-    # The row is saved before we call the provider: if we crash during the
-    # call, the worker finds a 'created' row and tries again.
+    # The row is saved before we call the provider, already carrying a time to
+    # try again: if we crash during the call, nobody is left to set one, and
+    # the worker only looks at rows whose next_try_at has passed.
     return open_session(cid), False
 
 

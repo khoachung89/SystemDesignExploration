@@ -31,6 +31,7 @@ type store struct {
 	uploadTTL  time.Duration
 	httpClient *http.Client
 	mu         sync.Mutex // guards complete(), so one upload id completes once
+	sending    sync.Map   // upload ids whose event is being delivered right now
 }
 
 type upload struct {
@@ -40,6 +41,7 @@ type upload struct {
 	Created  time.Time `json:"created"`
 	Expires  time.Time `json:"expires"`
 	Complete bool      `json:"complete"`
+	Notified bool      `json:"notified"` // the API has confirmed the event
 }
 
 var (
@@ -242,7 +244,19 @@ func newID() string {
 	return hex.EncodeToString(b)
 }
 
+// readUpload is loadUpload for clients: an expired upload no longer exists.
 func (s *store) readUpload(id string) (*upload, error) {
+	u, err := s.loadUpload(id)
+	if err != nil {
+		return nil, err
+	}
+	if time.Now().After(u.Expires) {
+		return nil, os.ErrNotExist
+	}
+	return u, nil
+}
+
+func (s *store) loadUpload(id string) (*upload, error) {
 	if !idRe.MatchString(id) {
 		return nil, os.ErrNotExist
 	}
@@ -253,9 +267,6 @@ func (s *store) readUpload(id string) (*upload, error) {
 	u := &upload{}
 	if err := json.Unmarshal(b, u); err != nil {
 		return nil, err
-	}
-	if time.Now().After(u.Expires) {
-		return nil, os.ErrNotExist
 	}
 	return u, nil
 }
@@ -408,12 +419,17 @@ func (s *store) completeUpload(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, err.Error())
 		return
 	}
+	// This record is also our note that an event is owed, so it must be saved
+	// before the client hears "done". On error the parts stay and it can retry.
 	u.Complete = true
-	s.saveUpload(u)
+	if err := s.saveUpload(u); err != nil {
+		fail(w, 500, err.Error())
+		return
+	}
 	for _, p := range ps {
 		os.Remove(filepath.Join(s.uploadDir(u.ID), fmt.Sprintf("part-%05d", p.N)))
 	}
-	go s.notify(u.Bucket, u.Key, size)
+	go s.deliver(u, 8)
 	jsonOut(w, 200, map[string]any{"bucket": u.Bucket, "key": u.Key, "size": size, "parts": len(ps)})
 }
 
@@ -427,39 +443,92 @@ func (s *store) abortUpload(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(204)
 }
 
-// notify tells the API that an object landed, retrying for a while. The API
-// treats the event as idempotent, so a duplicate does no harm.
-func (s *store) notify(bucket, key string, size int64) {
+// deliver tells the API that an object landed and records that it was told. If
+// every try fails, resendLoop picks the upload up again later. The API treats
+// the event as idempotent, so a duplicate does no harm.
+func (s *store) deliver(u *upload, tries int) {
 	if s.notifyURL == "" {
 		return
 	}
-	body, _ := json.Marshal(map[string]any{"event": "object.created", "bucket": bucket, "key": key, "size": size})
+	if _, busy := s.sending.LoadOrStore(u.ID, true); busy {
+		return
+	}
+	defer s.sending.Delete(u.ID)
 	delay := 500 * time.Millisecond
-	for i := 0; i < 8; i++ {
-		req, _ := http.NewRequest("POST", s.notifyURL, bytes.NewReader(body))
-		req.Header.Set("content-type", "application/json")
-		req.Header.Set("x-signature", sign.Query(s.secret, "EVENT", bucket, key, 5*time.Minute, time.Now()))
-		resp, err := s.httpClient.Do(req)
+	for i := 1; ; i++ {
+		err := s.notify(u.Bucket, u.Key)
 		if err == nil {
-			resp.Body.Close()
-			if resp.StatusCode < 300 {
-				return
+			u.Notified = true
+			if err := s.saveUpload(u); err != nil {
+				log.Printf("notify %s/%s: sent, but not recorded: %v", u.Bucket, u.Key, err)
 			}
-			err = fmt.Errorf("status %d", resp.StatusCode)
+			return
 		}
-		log.Printf("notify %s/%s failed (%v), retry in %s", bucket, key, err, delay)
+		log.Printf("notify %s/%s failed, try %d of %d: %v", u.Bucket, u.Key, i, tries, err)
+		if i >= tries {
+			return
+		}
 		time.Sleep(delay)
 		delay *= 2
 	}
 }
 
+func (s *store) notify(bucket, key string) error {
+	st, err := os.Stat(s.objPath(bucket, key))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil // deleted since: nothing left to announce
+	}
+	if err != nil {
+		return err
+	}
+	body, _ := json.Marshal(map[string]any{"event": "object.created", "bucket": bucket, "key": key, "size": st.Size()})
+	req, err := http.NewRequest("POST", s.notifyURL, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("content-type", "application/json")
+	req.Header.Set("x-signature", sign.Query(s.secret, "EVENT", bucket, key, 5*time.Minute, time.Now()))
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		return fmt.Errorf("status %d", resp.StatusCode)
+	}
+	return nil
+}
+
+// resendLoop delivers events still owed: the API was down longer than the
+// first round of tries, or this process stopped in the middle of them. It runs
+// once at start and then every minute.
+func (s *store) resendLoop() {
+	for {
+		s.resendOwed()
+		time.Sleep(time.Minute)
+	}
+}
+
+func (s *store) resendOwed() {
+	entries, _ := os.ReadDir(filepath.Join(s.root, ".uploads"))
+	for _, e := range entries {
+		if u, err := s.loadUpload(e.Name()); err == nil && u.Complete && !u.Notified {
+			s.deliver(u, 1)
+		}
+	}
+}
+
 // sweepLoop removes multipart uploads that were never completed, like an S3
-// lifecycle rule for incomplete uploads.
+// lifecycle rule for incomplete uploads. A finished upload whose event is still
+// owed is kept, however old.
 func (s *store) sweepLoop() {
 	for {
 		time.Sleep(10 * time.Minute)
 		entries, _ := os.ReadDir(filepath.Join(s.root, ".uploads"))
 		for _, e := range entries {
+			if u, err := s.loadUpload(e.Name()); err == nil && s.notifyURL != "" && u.Complete && !u.Notified {
+				continue
+			}
 			if _, err := s.readUpload(e.Name()); errors.Is(err, os.ErrNotExist) {
 				info, ierr := e.Info()
 				if ierr == nil && time.Since(info.ModTime()) > time.Hour {

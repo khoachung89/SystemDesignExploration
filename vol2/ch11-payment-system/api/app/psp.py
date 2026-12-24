@@ -25,9 +25,8 @@ def create_session(checkout: dict) -> dict:
         })
     except httpx.HTTPError as e:
         raise PSPUnavailable(f"không gọi được cổng thanh toán: {e.__class__.__name__}") from e
-    if r.status_code >= 500:
+    if r.status_code >= 400:  # 4xx too: count the try, so a refused checkout ends as 'failed'
         raise PSPUnavailable(f"cổng thanh toán trả {r.status_code}")
-    r.raise_for_status()
     return r.json()
 
 

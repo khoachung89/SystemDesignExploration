@@ -86,6 +86,7 @@ sequenceDiagram
 - **Nhiều phần, nối tiếp được**: mỗi phần 5 MB ghi trọn vẹn hoặc không ghi gì (file tạm rồi đổi tên), nên gửi lại một phần là an toàn. Trình duyệt lưu `upload_id` vào `localStorage` theo tên, cỡ và ngày sửa của file; chọn lại đúng file đó thì chỉ các phần còn thiếu được gửi.
 - **Ghép khi đủ**: `complete` từ chối nếu thiếu phần nào (đã đo: gửi 16/31 phần rồi complete → `400 missing part 2`). Gọi `complete` hai lần cũng vô hại.
 - **Sự kiện, không phải lời hứa của client**: API chỉ coi video là đã upload khi chính kho báo (có chữ ký), nên người dùng không thể “báo xong” cho một file chưa gửi. Sự kiện gửi lại nhiều lần cũng không tạo việc trùng, vì câu `UPDATE … WHERE status='awaiting_upload'` chỉ đúng một lần.
+- **Sự kiện không được mất**: kho ghi “chưa báo” ngay trong hồ sơ upload trước khi trả lời trình duyệt. Báo hỏng cả 8 lần đầu, hoặc kho khởi động lại giữa chừng, thì một vòng lặp mỗi phút quét các hồ sơ còn nợ và báo lại cho tới khi API nhận. Đây là ý tưởng outbox của [chương thanh toán](../../vol2/ch11-payment-system/).
 - Phần upload dở quá 24 giờ bị kho dọn đi, giống quy tắc vòng đời “huỷ multipart upload chưa xong” của S3.
 
 ## 5. Xử lý: một đồ thị các bước

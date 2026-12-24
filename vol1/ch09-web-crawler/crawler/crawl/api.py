@@ -167,7 +167,7 @@ async def reset():
     await r.hset("config", "paused", 1)
     keys = [k async for k in r.scan_iter(match="q:*")] + [k async for k in r.scan_iter(match="robots:*")] + \
            [k async for k in r.scan_iter(match="content:*")]
-    keys += ["hosts:ready", "hosts:busy", "seen:bloom", "host_count", "trap_capped", "depth", "stats", "events"]
+    keys += ["hosts:ready", "hosts:busy", "hosts:inflight", "hosts:tries", "seen:bloom", "host_count", "trap_capped", "depth", "stats", "events"]
     for i in range(0, len(keys), 500):
         await r.delete(*keys[i:i + 500])
     async with await db() as conn:

@@ -45,11 +45,18 @@ def handle(c, row: dict) -> None:
 
 
 def retry_creates() -> int:
+    # Push next_try_at forward while taking the rows: if this process dies or
+    # the call raises, the row comes back on its own instead of blocking the loop.
     with pool.connection() as c:
-        ids = [r["id"] for r in c.execute("""SELECT id FROM checkouts WHERE status='created' AND next_try_at <= now()
-                                              ORDER BY next_try_at LIMIT 20 FOR UPDATE SKIP LOCKED""").fetchall()]
+        ids = [r["id"] for r in c.execute("""UPDATE checkouts SET next_try_at = now()+%s WHERE id IN (
+                                                SELECT id FROM checkouts WHERE status='created' AND next_try_at <= now()
+                                                ORDER BY next_try_at LIMIT 20 FOR UPDATE SKIP LOCKED)
+                                              RETURNING id""", (payments.CREATE_LEASE,)).fetchall()]
     for cid in ids:
-        payments.open_session(cid)
+        try:
+            payments.open_session(cid)
+        except Exception as e:
+            log.warning("retry of checkout %s failed: %s", cid, e)
     return len(ids)
 
 

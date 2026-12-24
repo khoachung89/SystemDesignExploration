@@ -23,6 +23,8 @@ CREATE TABLE IF NOT EXISTS checkouts (
 );
 CREATE INDEX IF NOT EXISTS checkouts_retry ON checkouts (next_try_at) WHERE status = 'created';
 CREATE INDEX IF NOT EXISTS checkouts_pending ON checkouts (updated_at) WHERE status = 'pending';
+-- Older versions saved 'created' rows without a retry time, so the worker never saw them.
+UPDATE checkouts SET next_try_at = now() WHERE status = 'created' AND next_try_at IS NULL;
 
 -- The seller's share of a checkout.
 CREATE TABLE IF NOT EXISTS payment_orders (

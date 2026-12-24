@@ -110,7 +110,7 @@
   B --&gt;|&quot;khác: mạng rớt&quot;| D[&quot;chờ 0.3s, 0.6s, 1.2s… tối đa 5s, có ngẫu nhiên&quot;]
   D --&gt; C
   C --&gt; E[&quot;mở WebSocket tới server mới&quot;]
-  E --&gt; F[&quot;gửi lại các tin còn trong hàng chờ (cùng cid)&quot;]
+  E --&gt; F[&quot;gửi lại mọi tin chưa có ack (cùng cid)&quot;]
   F --&gt; G[&quot;với mỗi cuộc trò chuyện đã mở: GET /api/messages?after=seq cuối&quot;]
   G --&gt; H[&quot;gộp theo seq, bỏ trùng&quot;]</pre>
 </section>

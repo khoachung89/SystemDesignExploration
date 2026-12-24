@@ -184,7 +184,7 @@ flowchart LR
     BF -- "có thể có" --> IDX["Tra chỉ mục → đọc 1 dòng"]
 ```
 
-- **WAL** giúp không mất ghi khi node bị kill: lúc khởi động đọc lại WAL vào memtable. Đã thử: tắt cả 5 node rồi bật lại, số key mỗi node giữ nguyên.
+- **WAL** giúp không mất ghi khi node bị kill hay mất điện: mỗi lần ghi đều fsync rồi mới trả lời, lúc khởi động đọc lại WAL vào memtable. Dòng cuối bị ghi dở thì cắt bỏ, vì lần ghi đó chưa được báo OK. Cái giá là mỗi lần ghi chờ đĩa một lần; hệ thật thường gom nhiều lần ghi vào một fsync (group commit). Đã thử: tắt cả 5 node rồi bật lại, số key mỗi node giữ nguyên.
 - **SSTable** chỉ ghi một lần, nên ghi luôn là ghi tuần tự. Đổi lại một key có thể nằm rải trên nhiều bảng, nên đọc phải xem nhiều nơi.
 - **Bloom filter** (~10 bit mỗi key, 7 hàm băm) trả lời "chắc chắn không có" để bỏ qua bảng. Lần chạy thử: 257 lần bỏ qua, 11 lần dương tính giả.
 - **Compaction** gộp bảng lại để đọc nhanh hơn và dọn rác.

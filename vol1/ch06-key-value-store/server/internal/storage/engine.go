@@ -1,7 +1,7 @@
 // Package storage is a small LSM-style engine, the shape used by Cassandra,
 // RocksDB and LevelDB:
 //
-//	write -> append to the write-ahead log (WAL) -> update the memtable (RAM)
+//	write -> append to the write-ahead log (WAL) and fsync -> update the memtable (RAM)
 //	memtable full -> write it out as a sorted, immutable SSTable file, empty the WAL
 //	read -> memtable, then SSTables newest first (skipping files whose bloom filter says no)
 //	too many SSTables -> compaction merges them into one
@@ -11,11 +11,13 @@ package storage
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -80,6 +82,9 @@ func Open(dir string, flushAt, compactAt int) (*Engine, error) {
 	}
 	// Replay the WAL: these writes were acknowledged but not yet in an SSTable.
 	walPath := filepath.Join(dir, "wal.jsonl")
+	if err := trimTornLine(walPath); err != nil {
+		return nil, err
+	}
 	if f, err := os.Open(walPath); err == nil {
 		sc := bufio.NewScanner(f)
 		sc.Buffer(make([]byte, 1<<20), 1<<24)
@@ -96,7 +101,50 @@ func Open(dir string, flushAt, compactAt int) (*Engine, error) {
 		return nil, err
 	}
 	e.wal = w
-	return e, nil
+	return e, syncDir(dir)
+}
+
+// trimTornLine cuts a half-written last line. That write was never acknowledged,
+// and the next append would be glued onto it and lost with it on replay.
+func trimTornLine(path string) error {
+	b, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if end := bytes.LastIndexByte(b, '\n') + 1; end < len(b) {
+		return os.Truncate(path, int64(end))
+	}
+	return nil
+}
+
+// syncDir makes a new or renamed file name survive a power cut; fsync on the
+// file itself only covers its contents. Windows cannot fsync a directory.
+func syncDir(dir string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
+}
+
+// appendWAL returns only once the line is on disk, not just in the OS page
+// cache, so an acknowledged write survives a power cut.
+func (e *Engine) appendWAL(line []byte) error {
+	_, err := e.wal.Write(append(line, '\n'))
+	if err == nil {
+		err = e.wal.Sync()
+	}
+	if err != nil {
+		trimTornLine(e.wal.Name()) // best effort; the caller reports err
+	}
+	return err
 }
 
 func tableName(seq int) string { return fmt.Sprintf("sstable-%06d.jsonl", seq) }
@@ -169,7 +217,7 @@ func (e *Engine) Merge(key string, incoming []Version) ([]Version, error) {
 	}
 	merged := Reconcile(cur, incoming)
 	line, _ := json.Marshal(record{key, merged})
-	if _, err := e.wal.Write(append(line, '\n')); err != nil {
+	if err := e.appendWAL(line); err != nil {
 		return nil, err
 	}
 	e.mem[key] = merged
@@ -268,6 +316,10 @@ func (e *Engine) writeTable(data map[string][]Version) (*sstable, error) {
 	}
 	f.Close()
 	if err := os.Rename(tmp, final); err != nil {
+		return nil, err
+	}
+	// The caller empties the WAL next, so the new name must be on disk first.
+	if err := syncDir(e.dir); err != nil {
 		return nil, err
 	}
 	return loadTable(final)

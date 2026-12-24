@@ -73,7 +73,7 @@ flowchart LR
 flowchart LR
     S["Sequence Postgres<br/>INCREMENT BY 100"] -->|"1 lần gọi = 100 số"| B["Khối trong RAM<br/>của replica"]
     B -->|"n = 4217"| X["Xáo trộn<br/>n × K mod 62⁷"]
-    X --> E["base62, đủ 7 ký tự"] --> C["mã: 0ew6vpO"]
+    X --> E["base62, đủ 7 ký tự"] --> C["mã: b4u5L61"]
 ```
 
 - Số đến từ một sequence, nên **không bao giờ trùng**, không cần kiểm tra.

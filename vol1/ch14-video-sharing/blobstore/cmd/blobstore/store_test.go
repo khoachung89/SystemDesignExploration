@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -96,6 +97,39 @@ func TestMissingPartAndLimits(t *testing.T) {
 	}
 	if code, _ := do(t, "PUT", srv.URL+"/b/raw/..%2Fetc?"+q, nil); code != 400 && code != 403 && code != 404 {
 		t.Fatalf("traversal: %d", code)
+	}
+}
+
+func TestLostEventIsSentAgain(t *testing.T) {
+	s, _ := newTest(t)
+	var up atomic.Bool
+	var got atomic.Int32
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !up.Load() {
+			w.WriteHeader(503)
+			return
+		}
+		got.Add(1)
+	}))
+	defer api.Close()
+	s.notifyURL = api.URL
+	if _, err := writeAtomic(s.objPath("raw", "v/7/source.mp4"), strings.NewReader("film"), 0); err != nil {
+		t.Fatal(err)
+	}
+	// Past its expiry on purpose: an event still owed must not expire.
+	u := &upload{ID: newID(), Bucket: "raw", Key: "v/7/source.mp4", Expires: time.Now().Add(-time.Hour), Complete: true}
+	if err := s.saveUpload(u); err != nil {
+		t.Fatal(err)
+	}
+	s.resendOwed()
+	if u, err := s.loadUpload(u.ID); err != nil || u.Notified {
+		t.Fatalf("API was down, yet the event counts as delivered: %+v %v", u, err)
+	}
+	up.Store(true)
+	s.resendOwed()
+	s.resendOwed()
+	if u, err := s.loadUpload(u.ID); err != nil || !u.Notified || got.Load() != 1 {
+		t.Fatalf("want one delivery, got %d: %+v %v", got.Load(), u, err)
 	}
 }
 

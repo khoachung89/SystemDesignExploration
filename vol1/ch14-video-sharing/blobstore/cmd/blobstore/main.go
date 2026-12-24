@@ -41,6 +41,9 @@ func main() {
 		log.Fatal(err)
 	}
 	go s.sweepLoop()
+	if s.notifyURL != "" {
+		go s.resendLoop()
+	}
 	addr := env("LISTEN", ":9000")
 	log.Printf("blobstore on %s, data in %s", addr, s.root)
 	srv := &http.Server{Addr: addr, Handler: s.routes(), ReadHeaderTimeout: 10 * time.Second}

@@ -90,23 +90,25 @@ Cách ở đây là **mỗi host một hàng đợi**, cộng một sorted set g
 ```mermaid
 flowchart LR
     subgraph Redis
-        Q1["q:news.test<br/>(list URL)"]
+        Q1["q:news.test (ZSET)<br/>URL, điểm = độ ưu tiên"]
         Q2["q:shop.test"]
         Q3["q:slow.test"]
         Z["hosts:ready (ZSET)<br/>news.test → 10:00:00.200<br/>shop.test → 10:00:00.150<br/>slow.test → 10:00:01.000"]
-        BZ["hosts:busy (HASH)<br/>host → crawler, hạn thuê"]
+        BZ["hosts:busy, hosts:inflight (HASH)<br/>host → lượt thuê, URL đang tải"]
     end
     W["crawler"] -->|"TAKE (Lua): host có điểm ≤ bây giờ,<br/>chuyển sang busy, lấy 1 URL"| Z
     W -->|"RELEASE (Lua): điểm = bây giờ + delay"| Z
 ```
 
-- `TAKE` là một script Lua, chạy nguyên khối trong Redis: lấy host đầu tiên đã tới giờ, đánh dấu đang bận (kèm hạn thuê 30 s), trả về một URL của host đó. Hai crawler không bao giờ cùng cầm một host.
+- `TAKE` là một script Lua, chạy nguyên khối trong Redis: lấy host đầu tiên đã tới giờ, đánh dấu đang bận, dời điểm của nó thêm 30 s (hạn thuê), trả về URL có điểm nhỏ nhất của host đó. URL rời `q:<host>` nhưng được chép sang `hosts:inflight` cho tới khi tải xong. Hai crawler không bao giờ cùng cầm một host.
 - `RELEASE` trả host về `hosts:ready` với điểm = bây giờ + khoảng giãn cách. Giãn cách lấy từ `Crawl-delay` trong robots.txt nếu có, không thì từ cấu hình `default_delay_ms`.
-- Một crawler chết giữa chừng thì host nó cầm vẫn nằm trong `hosts:busy`. Hết hạn thuê, `TAKE` của crawler khác coi như host đã được trả và lấy lại.
+- Một crawler chết giữa chừng thì host và URL nó cầm vẫn nằm trong `hosts:busy` và `hosts:inflight`. Hết hạn thuê, `TAKE` của crawler khác giao lại **đúng URL đó** trước khi lấy URL mới. Một URL được giao tối đa 3 lần, để một trang làm sập crawler không khoá host mãi mãi.
+- Mỗi lượt thuê có một mã riêng. Crawler chậm quá 30 s rồi mới `RELEASE` thì mã không còn khớp, nên không nhả nhầm host người khác đang cầm.
+- Còn một khe nhỏ: khi đang đưa link mới vào frontier, crawler ghi Bloom filter rồi mới đẩy vào hàng đợi. Chết đúng giữa hai việc đó thì link ấy bị coi là đã thấy và mất.
 
 Nhờ vậy **độ song song nằm ở số host**, không phải số request vào một host: 12 task của hai crawler cùng chạy, nhưng mỗi host luôn chỉ có tối đa một request tại một thời điểm.
 
-Trong hệ thật, frontier còn có **độ ưu tiên** (trang quan trọng tải trước, ví dụ theo PageRank hoặc tần suất thay đổi) và nằm phần lớn trên đĩa, chỉ đầu hàng đợi ở RAM. Project này giữ FIFO để dễ quan sát.
+Trong hệ thật, frontier còn có **độ ưu tiên** (trang quan trọng tải trước, ví dụ theo PageRank hoặc tần suất thay đổi) và nằm phần lớn trên đĩa, chỉ đầu hàng đợi ở RAM. Project này chỉ có độ ưu tiên đơn giản: trang nông trước, URL có query string chờ thêm một chút.
 
 ## 6. Lịch sự với website
 
@@ -238,9 +240,10 @@ Trong Redis:
 
 | Khoá | Kiểu | Nội dung |
 |---|---|---|
-| `q:<host>` | LIST | URL chờ tải của host đó |
+| `q:<host>` | ZSET | URL chờ tải của host đó, điểm = độ ưu tiên (nhỏ thì tải trước) |
 | `hosts:ready` | ZSET | host → thời điểm được tải tiếp (ms) |
-| `hosts:busy` | HASH | host → crawler đang cầm và hạn thuê |
+| `hosts:busy` | HASH | host → mã lượt thuê của crawler đang cầm |
+| `hosts:inflight`, `hosts:tries` | HASH | host → URL đang tải dở và số lần đã giao |
 | `seen:bloom` | STRING (bitmap) | Bloom filter 2²⁴ bit |
 | `robots:<host>` | STRING, TTL 1 h | luật robots.txt đã phân tích |
 | `content:<sha256>` | STRING | URL đầu tiên có nội dung đó |

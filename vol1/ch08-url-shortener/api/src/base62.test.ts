@@ -12,6 +12,10 @@ test("encode/decode round trip", () => {
   assert.equal(encode(SPACE - 1n).length, 7);
 });
 
+test("the example in the README is what the code produces", () => {
+  assert.equal(encode(scramble(4217n), 7), "b4u5L61");
+});
+
 test("scramble is a bijection that hides order", () => {
   const seen = new Set<bigint>();
   for (let i = 1n; i <= 20000n; i++) {

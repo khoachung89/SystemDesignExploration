@@ -133,8 +133,10 @@ class Crawler:
                    ON CONFLICT (url) DO NOTHING""",
                 (url, host, depth, status, outcome, title, chash, dup, links, size, ms, NAME),
             )
+            new = cur.rowcount == 1
         await self.pg.commit()
-        await self.r.hincrby("stats", f"outcome:{outcome}", 1)
+        if new:  # a URL handed out twice counts once
+            await self.r.hincrby("stats", f"outcome:{outcome}", 1)
         await self.log({"url": url, "outcome": outcome, "status": status, "ms": ms, "depth": depth})
 
     async def enqueue(self, url: str, depth: int, source: str | None = None) -> bool:
@@ -161,7 +163,6 @@ class Crawler:
     async def crawl_one(self, host: str, url: str) -> int:
         """Process one URL. Returns the pause (ms) before this host may be hit again."""
         depth = int(await self.r.hget("depth", url) or 0)
-        await self.r.hdel("depth", url)
         rules, fetched_now = await robots.load(self.r, self.fetch_text, host, urlsplit(url).scheme)
         delay = int(rules.delay_s * 1000) if rules.delay_s is not None else self.cfg["default_delay_ms"]
         if fetched_now and delay:
@@ -200,9 +201,10 @@ class Crawler:
         chash = hashlib.sha256(text.encode()).hexdigest()
         # Content seen at another URL already? Keep the record, skip the links.
         first = await self.r.set(f"content:{chash}", url, nx=True)
-        if not first:
-            original = await self.r.get(f"content:{chash}")
-            original = original.decode() if isinstance(original, bytes) else original
+        original = url if first else await self.r.get(f"content:{chash}")
+        original = original.decode() if isinstance(original, bytes) else original
+        # original == url: a worker died after claiming this content; carry on for it.
+        if original != url:
             await self.save(url, host, depth, status, "duplicate", ms, title=page.title.strip(), chash=chash, dup=original, size=len(body))
             return delay
 
@@ -232,7 +234,7 @@ class Crawler:
             if self.cfg["paused"]:
                 await asyncio.sleep(0.5)
                 continue
-            host, url = await self.frontier.take()
+            host, url, token = await self.frontier.take()
             if host is None:
                 wait = url  # milliseconds until the next host is ready, or -1 if nothing is queued
                 await asyncio.sleep(0.5 if wait < 0 else min(max(wait, 10), 500) / 1000)
@@ -247,7 +249,9 @@ class Crawler:
                 except Exception:
                     pass
             finally:
-                await self.frontier.release(host, delay)
+                # Keep the depth until the URL is done: whoever retries it needs it.
+                if await self.frontier.release(host, delay, token):
+                    await self.r.hdel("depth", url)
 
 
 async def main() -> None:
