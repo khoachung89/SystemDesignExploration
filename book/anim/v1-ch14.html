@@ -1,0 +1,654 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Video sharing: hoạt hình</title>
+<meta name="claude:search" content="Step-by-step animation in Vietnamese of a video sharing system: resumable multipart upload with signed links, a task graph of ffmpeg workers, and HLS adaptive playback through a CDN. Shows why one big file and one server fail, and how a dead worker is replaced.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;600;700;800&display=swap">
+<style>
+/* Shared by the animation pages and the book: tokens first, then the player. */
+:root { color-scheme: light dark; --bg: light-dark(#ffffff, #0e1116); --ink: light-dark(#0c0f14, #eef1f6); --soft: light-dark(#4d5562, #a7afbd); --line: light-dark(#c9ced6, #3a424f); --pane: light-dark(#f1f3f6, #181d25); --go: light-dark(#0a5cff, #6ea2ff); --ok: light-dark(#00794a, #3ecf8e); --bad: light-dark(#d81e17, #ff7a72); --warn: light-dark(#9a5b00, #ffb938); --alt: light-dark(#7430d9, #bd93ff); --c: var(--go); }
+:root[data-theme=light] { color-scheme: light; }
+:root[data-theme=dark] { color-scheme: dark; }
+* { box-sizing: border-box; min-width: 0; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.55 "Be Vietnam Pro", system-ui, "Segoe UI", sans-serif; overflow-x: clip; }
+button, select, input { font: inherit; color: inherit; }
+button { cursor: pointer; }
+a { color: var(--go); }
+:focus-visible { outline: 3px solid var(--go); outline-offset: 2px; }
+code { font: .9em ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace; background: var(--pane); padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
+.wrap { max-width: 1240px; margin: 0 auto; padding: 0 clamp(16px, 3vw, 32px); }
+.t-go { --c: var(--go); } .t-ok { --c: var(--ok); } .t-bad { --c: var(--bad); } .t-warn { --c: var(--warn); } .t-alt { --c: var(--alt); } .t-off { --c: var(--line); } .t-ink { --c: var(--ink); }
+
+.top { padding-block: 14px 8px; }
+.top a { display: inline-block; padding: 8px 0; margin-right: 20px; font-size: 15px; }
+.top h1 { font-size: clamp(26px, 4vw, 42px); line-height: 1.1; font-weight: 800; margin: 2px 0 0; letter-spacing: -.02em; text-wrap: balance; }
+
+#parts { display: flex; overflow-x: auto; border-bottom: 1px solid var(--line); }
+#parts button { flex: 1 0 auto; min-height: 44px; padding: 6px 12px; background: none; border: 0; border-bottom: 4px solid transparent; color: var(--soft); white-space: nowrap; }
+#parts button[aria-current] { color: var(--ink); font-weight: 600; border-color: var(--pc, var(--go)); }
+#parts button:focus-visible { outline-offset: -4px; }
+#say { padding: 16px 0 10px; }
+#say h2 { font-size: clamp(19px, 2.2vw, 24px); line-height: 1.25; font-weight: 700; margin: 0 0 4px; text-wrap: balance; }
+#say p { margin: 0; max-width: 84ch; }
+
+.show { display: grid; grid-template-columns: minmax(0, 1fr) 290px; gap: 20px; align-items: stretch; }
+#stage { position: relative; background: var(--pane); border-radius: 14px; padding: 26px 22px; }
+#grid { display: grid; gap: 34px 58px; align-items: center; align-content: center; height: 100%; position: relative; z-index: 1; }
+#stage svg.wires { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.wires path { fill: none; stroke: var(--line); stroke-width: 1.5; stroke-dasharray: 4 5; }
+.wires .run path { stroke: var(--c); stroke-width: 3; stroke-dasharray: none; }
+.wires .run.cut path:first-child { stroke-dasharray: 7 6; }
+.wires path.head { display: none; }
+.wires .run path.head { display: block; stroke-linejoin: round; stroke-linecap: round; }
+#over { position: absolute; inset: 0; pointer-events: none; z-index: 2; overflow: clip; border-radius: 14px; }
+.pk { position: absolute; left: 0; top: 0; display: block; background: var(--c); color: var(--bg); font-size: 13px; line-height: 1.25; font-weight: 600; padding: 4px 9px; border-radius: 99px; white-space: nowrap; box-shadow: 0 2px 8px rgb(0 0 0 / .25); }
+.pk.dot { width: 13px; height: 13px; padding: 0; }
+.pk.x { background: var(--bad); }
+.num { position: absolute; left: 0; top: 0; width: 22px; height: 22px; border-radius: 50%; background: var(--bg); border: 2px solid var(--c); color: var(--c); font-size: 13px; font-weight: 700; display: grid; place-items: center; line-height: 1; }
+
+.it { transition: opacity .3s; }
+.it.gone { opacity: 0 !important; visibility: hidden; }
+.it.dim { opacity: .42; }
+.it.dim:has(> .note), .it.dim.note { opacity: 1; }
+.it.hit > * { animation: hit .45s; }
+@keyframes hit { 40% { transform: scale(1.05); box-shadow: 0 0 0 5px color-mix(in srgb, var(--c) 35%, transparent); } }
+.node { background: var(--bg); border: 2px solid var(--ink); border-radius: 10px; padding: 9px 10px; text-align: center; transition: border-color .3s, background .3s; margin: 0 auto; max-width: 190px; min-height: inherit; }
+.node svg { width: 28px; height: 28px; display: block; margin: 0 auto 3px; fill: none; stroke: var(--k); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.node b { display: block; font-size: 14px; line-height: 1.25; font-weight: 700; overflow-wrap: break-word; }
+.node small { display: block; font-size: 13px; line-height: 1.3; color: var(--soft); overflow-wrap: break-word; }
+.node .v { display: inline-block; margin-top: 5px; font-size: 13px; line-height: 1.3; font-weight: 600; color: var(--c); font-variant-numeric: tabular-nums; }
+.node .load { height: 6px; border-radius: 3px; background: var(--pane); margin-top: 6px; overflow: hidden; }
+.node .load i { display: block; height: 100%; background: var(--c); transition: width .5s, background .3s; }
+.node.s-hot { border-color: var(--bad); --c: var(--bad); background: color-mix(in srgb, var(--bad) 9%, var(--bg)); }
+.node.s-good { border-color: var(--ok); --c: var(--ok); }
+.node.s-warn { border-color: var(--warn); --c: var(--warn); }
+.node.s-down { border-style: dashed; border-color: var(--bad); --c: var(--bad); background: repeating-linear-gradient(45deg, var(--bg) 0 8px, color-mix(in srgb, var(--bad) 14%, var(--bg)) 8px 16px); }
+.node.s-off { border-style: dashed; border-color: var(--line); color: var(--soft); }
+.k-ink { --k: var(--ink); } .k-run { --k: var(--go); } .k-data { --k: var(--alt); } .k-queue { --k: var(--warn); } .k-out { --k: var(--ok); }
+
+.box { background: var(--bg); border: 1.5px solid var(--line); border-radius: 10px; padding: 10px 12px; font-size: 13.5px; line-height: 1.4; min-height: inherit; }
+.box h4 { margin: 0 0 7px; font-size: 14px; line-height: 1.25; font-weight: 700; }
+.box table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+.box th { text-align: left; font-weight: 600; color: var(--soft); padding: 2px 8px 4px 0; font-size: 13px; }
+.box td { padding: 4px 8px 4px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; transition: background .3s; }
+.box tr[class] td { background: color-mix(in srgb, var(--c) 15%, transparent); font-weight: 600; }
+.box tr.t-off td { background: none; color: var(--soft); text-decoration: line-through; font-weight: 400; }
+.box .bar { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 1px 8px; margin-top: 6px; }
+.box .bar em { font-style: normal; font-weight: 700; color: var(--c); font-variant-numeric: tabular-nums; }
+.box .bar i { grid-column: 1 / -1; height: 9px; border-radius: 5px; background: var(--pane); overflow: hidden; }
+.box .bar i::before { content: ""; display: block; height: 100%; width: var(--w); background: var(--c); border-radius: 5px; transition: width .6s; }
+.box .cells { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 5px; }
+.box .cells > span { flex-basis: 100%; color: var(--soft); font-size: 13px; }
+.box .cells b { min-width: 28px; min-height: 28px; padding: 3px 7px; border-radius: 6px; border: 1.5px solid var(--c); background: color-mix(in srgb, var(--c) 16%, var(--bg)); font-weight: 600; font-size: 13px; display: grid; place-items: center; text-align: center; font-variant-numeric: tabular-nums; transition: background .3s, border-color .3s; }
+.box .cells b.t-off { background: none; border-style: dashed; color: var(--soft); }
+.box pre { margin: 0; white-space: pre-wrap; font: 13px/1.5 ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace; overflow-wrap: anywhere; }
+.box svg { display: block; width: 100%; height: auto; margin: 0 auto; overflow: visible; }
+.box svg.ring { max-width: 300px; } .box svg.map { max-width: 330px; } .box svg.tree { max-height: 330px; }
+.box svg text { fill: var(--ink); text-anchor: middle; dominant-baseline: central; font-weight: 600; }
+.box svg circle, .box svg rect { transition: cx .6s, cy .6s, r .4s, fill .3s, stroke .3s; }
+.note { background: var(--c); color: var(--bg); border-radius: 10px; padding: 14px 16px; font-weight: 600; font-size: 15px; line-height: 1.4; min-height: inherit; display: grid; align-content: center; }
+.note code { background: none; color: inherit; padding: 0; }
+.time { position: relative; margin-top: 4px; }
+.time .lane { position: relative; height: 34px; border-top: 1px solid var(--line); }
+.time .lane > small { position: absolute; left: 0; top: 1px; font-size: 13px; color: var(--soft); }
+.time .lane.named { height: 52px; } .time .lane.named .sp, .time .lane.named .mk { top: 22px; }
+.time .sp { position: absolute; top: 4px; height: 26px; border-radius: 6px; background: color-mix(in srgb, var(--c) 20%, var(--bg)); border: 1.5px solid var(--c); font-size: 13px; line-height: 22px; font-weight: 600; text-align: center; white-space: nowrap; overflow: hidden; transition: left .5s, width .5s; }
+.time .mk { position: absolute; top: 7px; width: 20px; height: 20px; margin-left: -10px; border-radius: 50%; background: var(--c); color: var(--bg); font-size: 12px; line-height: 20px; text-align: center; font-weight: 700; transition: left .5s; z-index: 1; }
+.time .ax { display: flex; justify-content: space-between; border-top: 1.5px solid var(--ink); font-size: 13px; color: var(--soft); padding-top: 2px; font-variant-numeric: tabular-nums; }
+
+#flow { list-style: none; margin: 0; padding: 0; font-size: 14.5px; line-height: 1.42; }
+#flow li { position: relative; padding: 7px 8px 7px 36px; border-radius: 8px; color: var(--soft); transition: background .3s; }
+#flow li::before { content: attr(data-n); position: absolute; left: 6px; top: 7px; width: 22px; height: 22px; border-radius: 50%; border: 2px solid var(--line); font-size: 13px; font-weight: 700; display: grid; place-items: center; line-height: 1; box-sizing: border-box; }
+#flow li > b:first-child { display: block; font-weight: 600; }
+#flow li.done, #flow li.on { color: var(--ink); }
+#flow li.done::before, #flow li.on::before { border-color: var(--c); color: var(--c); }
+#flow li.on { background: color-mix(in srgb, var(--c) 13%, transparent); }
+#flow li.on::before { background: var(--c); color: var(--bg); }
+#flow .none { padding-left: 8px; } #flow .none::before { display: none; }
+
+#play { position: sticky; bottom: 0; z-index: 4; background: var(--bg); border-top: 1px solid var(--line); margin-top: 14px; }
+#play .wrap { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 4px 16px; align-items: center; padding-block: 8px; }
+.keys { display: flex; gap: 6px; }
+#play button, #play select { min-height: 44px; min-width: 44px; border: 1px solid var(--line); border-radius: 9px; background: var(--pane); padding: 0 10px; }
+#play svg { width: 20px; height: 20px; fill: currentColor; display: block; margin: auto; }
+#play #go { background: var(--ink); border-color: var(--ink); color: var(--bg); min-width: 62px; }
+#seek { width: 100%; height: 32px; accent-color: var(--go); margin: 0; }
+#count { font-size: 14px; color: var(--soft); font-variant-numeric: tabular-nums; white-space: nowrap; margin-right: 10px; }
+
+.comps { padding-block: 30px 48px; }
+.comps h2 { font-size: 24px; line-height: 1.2; font-weight: 800; margin: 0 0 4px; }
+.comps > p { margin: 0 0 14px; color: var(--soft); }
+.comps dl { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); gap: 0 32px; margin: 0; }
+.comps dl > div { display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 0 12px; padding: 13px 0; border-top: 1px solid var(--line); align-content: start; }
+.comps svg { width: 32px; height: 32px; grid-row: span 3; fill: none; stroke: var(--k); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.comps dt { font-weight: 700; } .comps dd { margin: 0; font-size: 15px; }
+.comps dd + dd { color: var(--soft); }
+.comps .on dt { color: var(--go); } .comps .on { border-top: 2px solid var(--go); padding-top: 12px; }
+
+@media (max-width: 900px) {
+  .show { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  #stage { padding: 34px 12px 18px; margin-inline: calc(-1 * clamp(0px, 3vw, 8px)); }
+  #parts button { padding: 6px 10px; font-size: 15px; }
+}
+@media (max-width: 640px) {
+  .node { padding: 7px 5px; } .node b { font-size: 13px; } .node svg { width: 24px; height: 24px; }
+  #play .wrap { grid-template-columns: minmax(0, 1fr) auto; }
+  #seek { grid-column: 1; grid-row: 1; } #count { grid-column: 2; grid-row: 1; margin: 0; }
+  #play .right { display: contents; }
+}
+@media (prefers-reduced-motion: reduce) { *, *::before { transition: none !important; animation: none !important; } }
+</style>
+</head>
+<body class="solo">
+<header class="wrap top"><a href="../v1-ch14.html">← Chương trong sách</a><a href="../index.html">Mục lục</a><h1>Chia sẻ video</h1></header>
+<section id="player" aria-label="Hoạt hình từng bước">
+<div class="wrap">
+<nav id="parts" aria-label="Các phần"></nav>
+<div id="say" aria-live="polite"><h2></h2><p></p></div>
+<div class="show">
+  <div id="stage" role="img"><svg class="wires" aria-hidden="true"></svg><div id="grid"></div><div id="over" aria-hidden="true"></div></div>
+  <ol id="flow" aria-label="Luồng dữ liệu của bước này"></ol>
+</div>
+</div>
+<div id="play"><div class="wrap">
+  <div class="keys">
+    <button id="first" aria-label="Về đầu"><svg viewBox="0 0 24 24"><path d="M5 5h3v14H5zM20 5v14L9 12z"/></svg></button>
+    <button id="prev" aria-label="Bước trước"><svg viewBox="0 0 24 24"><path d="M17 5v14L6 12z"/></svg></button>
+    <button id="go" aria-label="Phát"></button>
+    <button id="next" aria-label="Bước sau"><svg viewBox="0 0 24 24"><path d="M7 5v14l11-7z"/></svg></button>
+    <button id="redo" aria-label="Chạy lại bước này"><svg viewBox="0 0 24 24"><path d="M12 5V1L6 6l6 5V7a5 5 0 1 1-5 5H5a7 7 0 1 0 7-7z"/></svg></button>
+  </div>
+  <input id="seek" type="range" min="0" value="0" aria-label="Kéo tới bước">
+  <div class="right"><span id="count"></span>
+  <select id="speed" aria-label="Tốc độ"><option value="0.6">0.6×</option><option value="1" selected>1×</option><option value="1.5">1.5×</option><option value="2.5">2.5×</option></select></div>
+</div></div>
+<div class="wrap comps"><h2>Ai làm việc gì</h2><p>Thành phần đang tham gia bước trên màn hình được tô màu.</p><dl></dl></div>
+</section>
+<script>
+const SCENE = {
+  id: "v1-ch14", vol: 1, ch: 14, title: "Video sharing", vi: "Chia sẻ video", folder: "vol1/ch14-video-sharing",
+  one: "File gốc đi **thẳng vào kho**, worker mã hóa nó thành nhiều mức chất lượng cắt đoạn 4 giây, và CDN phát từng đoạn; máy người xem tự chọn mức cho đoạn kế tiếp.",
+  search: "Step-by-step animation in Vietnamese of a video sharing system: resumable multipart upload with signed links, a task graph of ffmpeg workers, and HLS adaptive playback through a CDN. Shows why one big file and one server fail, and how a dead worker is replaced.",
+  comps: [
+    { n: "API", k: "api", on: ["api", "app"], role: "Tạo video, **ký link** upload, nhận tin từ kho, xếp việc, đếm lượt xem. Không chạm vào byte của video.", miss: "Thiếu nó: không ai quyết định được ai được gửi file nào." },
+    { n: "Kho file", k: "store", on: ["st", "blob"], role: "Nhận từng phần 5 MB qua link đã ký, ghép lại, rồi tự báo cho API. Giữ cả bản gốc (riêng tư) lẫn bản đã mã hóa (công khai).", miss: "Thiếu nó: hàng GB phải chảy qua API." },
+    { n: "PostgreSQL", k: "db", on: ["pg"], role: "Nguồn sự thật: video, và trạng thái **từng bước** xử lý.", miss: "Thiếu nó: mất tin trong hàng đợi là mất luôn việc." },
+    { n: "Redis", k: "queue", on: ["q", "rd"], role: "Chuyển lời nhắc có việc tới worker, và cộng dồn lượt xem.", miss: "Thiếu nó: worker phải hỏi database liên tục, mỗi lượt xem là một lần ghi." },
+    { n: "Worker", k: "worker", on: ["w1", "w2", "w", "ins", "a", "b", "c", "img", "pack", "pub"], role: "Mỗi lúc nhận một bước (đọc file, mã hóa, làm ảnh, ghép danh sách phát) và gửi nhịp tim khi đang làm.", miss: "Thiếu nó: máy chủ web phải tự mã hóa và nghẽn CPU." },
+    { n: "CDN", k: "cdn", on: ["cdn"], role: "Giữ bản sao các đoạn video gần người xem, che cho kho gốc.", miss: "Thiếu nó: máy gốc phải gánh khoảng 130 Gbit/s." },
+    { n: "Trình phát", k: "client", on: ["u", "v1", "v2", "p1", "p2", "p3", "v"], role: "Khi đăng: chia file thành phần. Khi xem: đo mạng và **tự chọn** mức cho đoạn kế tiếp.", miss: "Thiếu nó: mạng yếu là đứng hình." },
+  ],
+  boards: {
+    naive: { cols: 4, items: {
+      u: { k: "client", at: [1, 1], n: "Người đăng", sub: "file 40 MB" }, v1: { k: "phone", at: [1, 2], n: "Người xem A", sub: "mạng 1 Mbit/s" }, v2: { k: "client", at: [1, 3], n: "Người xem B", sub: "mạng nhanh" },
+      api: { k: "api", at: [2, 1, 1, 3], n: "Máy chủ web", sub: "làm hết mọi việc", v: "tải 10%", load: 10 },
+      st: { k: "store", at: [3, 1, 1, 3], n: "Ổ đĩa", v: "trống" },
+      f: { w: "cells", at: [4, 1, 1, 3], title: "File trên đường gửi", rows: [{ l: "mỗi ô 5 MB", c: ["", "", "", "", "", "", "", ""] }] },
+    } },
+    size: { cols: 1, items: { tb: { w: "table", at: [1, 1], title: "Hai luồng không giống nhau chút nào", cols: ["", "Đăng và xử lý", "Xem"], rows: [["Mỗi ngày", "50.000 video", "25 triệu lượt"], ["Tốn nhất là", "CPU: khoảng 130 lõi chạy liên tục", "băng thông: khoảng 130 Gbit/s"], ["Được phép chậm?", "vài phút cũng được", "phải phát trong 1 tới 2 giây"]] } } },
+    stall: { cols: 1, items: {
+      tl: { w: "time", at: [1, 1], title: "Một file 720p duy nhất, mạng 1 Mbit/s", from: 0, to: 30, ticks: ["0 s", "10 s", "20 s", "30 s"], lanes: ["Tải về: 4 giây phim ở 2.500 kbit/s là 10 Mbit", "Màn hình"], spans: [{ a: 0, b: 10, t: "phim 0-4 s" }, { a: 10, b: 20, t: "phim 4-8 s" }, { a: 20, b: 30, t: "phim 8-12 s" }] },
+      say: { w: "note", at: [1, 2], t: "Mạng này thừa sức xem 240p (400 kbit/s), nhưng không có bản đó để mà chọn.", c: "bad", hide: true },
+    } },
+    up: { cols: 4, items: {
+      u: { k: "client", at: [1, 1, 1, 3], n: "Trình duyệt", sub: "file 40 MB, 8 phần" },
+      api: { k: "api", at: [2, 1], n: "API", sub: "giữ bí mật để ký" }, blob: { k: "store", at: [3, 3], n: "Kho file", v: "chưa có gì" },
+      pg: { k: "db", at: [3, 1], n: "PostgreSQL", v: "chưa có video" }, q: { k: "queue", at: [4, 1], n: "Redis Stream", v: "0 việc" },
+      f: { w: "cells", at: [4, 3], title: "Phần đã nằm trong kho", rows: [{ l: "mỗi phần 5 MB", c: ["", "", "", "", "", "", "", ""] }] },
+    } },
+    dag: { cols: 4, items: {
+      ins: { k: "search", at: [1, 2, 1, 2], n: "inspect", sub: "đọc cỡ, thời lượng", v: "xếp hàng", s: "warn" },
+      a: { k: "worker", at: [2, 1], n: "r240", v: "chờ", s: "off" }, b: { k: "worker", at: [2, 2], n: "r360", v: "chờ", s: "off" }, c: { k: "worker", at: [2, 3], n: "r720", v: "chờ", s: "off" },
+      img: { k: "worker", at: [3, 4], n: "thumbnail, storyboard", v: "chờ", s: "off" },
+      pack: { k: "file", at: [3, 2, 1, 2], n: "package", sub: "ghép master.m3u8", v: "chờ", s: "off" },
+      pub: { k: "bell", at: [4, 2, 1, 2], n: "publish", sub: "mở cho người xem", v: "chờ", s: "off" },
+      t: { w: "bars", at: [4, 4], title: "Clip 60 giây, đo thật", rows: [["Cộng từng bước", 100, "64 s", "off"], ["Chạy song song", 37, "23,5 s", "ok"]], hide: true },
+    } },
+    run: { cols: 4, items: {
+      q: { k: "queue", at: [1, 1, 1, 2], n: "Redis Stream", sub: "lời nhắc có việc" },
+      w1: { k: "worker", at: [2, 1], n: "Worker 1", v: "rảnh" }, w2: { k: "worker", at: [2, 2], n: "Worker 2", v: "rảnh" },
+      pg: { w: "table", at: [3, 1, 2, 2], title: "PostgreSQL: bảng tasks", cols: ["Bước", "Trạng thái", "Ai làm", "Lần"], rows: [["r240", "done", "worker 2", "1"], ["r360", "done", "worker 1", "1"], ["r720", "queued", "", "0"]], hl: { 2: "warn" } },
+    } },
+    hls: { cols: 2, items: {
+      tl: { w: "time", at: [1, 1, 2, 1], title: "Ba bản của cùng một phim, cắt đoạn 4 giây", from: 0, to: 20, ticks: ["0 s", "4 s", "8 s", "12 s", "16 s", "20 s"], lanes: ["720p, 2.500 kbit/s", "360p, 800 kbit/s", "240p, 400 kbit/s"],
+        spans: [0, 1, 2].flatMap((lane) => [0, 1, 2, 3, 4].map((i) => ({ a: i * 4, b: i * 4 + 4, t: "đoạn " + i, lane, c: "off" }))) },
+      net: { w: "bars", at: [1, 2], title: "Mạng trình phát đo được", rows: [["chưa đo", 0, "?", "off"]] },
+      say: { w: "note", at: [2, 2], t: "Mọi mức cắt ở **cùng một giây**, nên đoạn nào cũng ghép được với đoạn sau của mức khác.", c: "go" },
+    } },
+    edge: { cols: 4, items: {
+      p1: { k: "phone", at: [1, 1], n: "Người xem 1" }, p2: { k: "client", at: [1, 2], n: "Người xem 2" }, p3: { k: "client", at: [1, 3], n: "Rất nhiều người", sub: "cùng mở một lúc" },
+      cdn: { k: "cdn", at: [2, 1, 1, 3], n: "nginx, vai CDN", sub: "bộ đệm đứng trước kho", v: "chưa có đoạn nào" },
+      blob: { k: "store", at: [3, 1], n: "Kho file gốc", v: "đã phục vụ 0 lần" },
+      ca: { w: "table", at: [3, 2, 2, 2], title: "Giữ trong bộ đệm bao lâu", cols: ["File", "Hạn", "Vì sao"], rows: [["seg_0000.ts", "1 năm", "không bao giờ đổi"], ["master.m3u8", "60 giây", "nhỏ, còn đổi được"]] },
+    } },
+    cnt: { cols: 5, items: {
+      v: { k: "client", at: [1, 1], n: "Người xem", sub: "đã phát 5 giây" }, app: { k: "api", at: [2, 1], n: "API" }, rd: { k: "cache", at: [3, 1], n: "Redis", sub: "cộng dồn", v: "chờ ghi: 0" }, w: { k: "worker", at: [4, 1], n: "Worker", sub: "ghi mỗi 5 giây" }, pg: { k: "db", at: [5, 1], n: "PostgreSQL", v: "views = 100" },
+    } },
+    end: { cols: 2, items: {
+      l: { w: "table", at: [1, 1], title: "Mỗi thứ tới từ đâu", cols: ["Việc", "Ai gánh"], rows: [["Byte upload", "kho file, qua link ký"], ["CPU mã hóa", "đàn worker co giãn"], ["Băng thông xem", "CDN"], ["Metadata", "API và PostgreSQL"]] },
+      n: { w: "note", at: [2, 1], t: "**Cắt nhỏ** là chìa khóa: phần 5 MB để gửi tiếp được, bước nhỏ để làm lại được, đoạn 4 giây để đổi chất lượng được.", c: "ok" },
+    } },
+  },
+  steps: [
+    { p: 0, b: "naive", h: "Một người đăng, rất nhiều người xem", t: "File gốc nặng, có đủ định dạng. Người xem thì mỗi người một loại mạng, và ai cũng muốn bấm là phát.", flows: [
+      { f: "u", to: "api", m: "đăng video" }, { f: "v1", to: "api", m: "xem", note: "Mạng yếu, 1 Mbit/s." }, { f: "v2", to: "api", m: "xem", w: true, note: "Mạng nhanh, muốn bản nét." }] },
+    { p: 0, b: "size", h: "Đăng tốn CPU, xem tốn băng thông", t: "Ước lượng với 5 triệu người xem mỗi ngày. Hai con số to nhất nằm ở hai luồng khác nhau, nên phải thiết kế riêng.", set: { tb: { hl: { 1: "warn" } } } },
+
+    { p: 1, b: "naive", h: "Ý đầu tiên: gửi cả file qua máy chủ web", t: "Một form upload bình thường. Tới phần thứ 5 thì mạng rớt, và một request đứt giữa chừng thì không giữ lại được gì.", flows: [
+      { f: "u", to: "api", m: "POST 40 MB", n: 5, c: "warn", note: "API phải nhận từng byte.", set: { f: { rows: [{ l: "đã gửi 25 MB", c: [["1", "warn"], ["2", "warn"], ["3", "warn"], ["4", "warn"], ["5", "warn"], "", "", ""] }] }, api: { v: "tải 45%", load: 45 } } },
+      { f: "u", to: "api", m: "phần còn lại", x: true, c: "bad", note: "Mạng rớt. Người dùng phải gửi lại từ byte đầu tiên.", set: { f: { rows: [{ l: "gửi lại từ đầu", c: [["1", "bad"], ["2", "bad"], ["3", "bad"], ["4", "bad"], ["5", "bad"], "", "", ""] }] } } }] },
+    { p: 1, b: "naive", h: "Rồi mã hóa luôn trong máy chủ web", t: "Gửi xong thì chạy ffmpeg tại chỗ. Clip 60 giây ở mức 720p đã mất khoảng 22 giây, và trong lúc đó không ai xem được gì.", set: { f: { title: "Đã nhận đủ", rows: [{ l: "source.mp4", c: ["1", "2", "3", "4", "5", "6", "7", "8"] }] } }, flows: [
+      { f: "api", to: "api", m: "ffmpeg", c: "warn", set: { api: { v: "tải 100%", load: 100, s: "hot" } } },
+      { f: "api", to: "st", m: "720p.mp4", c: "warn", set: { st: { v: "một file 720p" } } },
+      { f: "v2", to: "api", m: "xem", x: true, c: "bad", note: "CPU đang bận mã hóa." }, { f: "v1", to: "api", m: "xem", x: true, w: true, c: "bad" }] },
+    { p: 1, b: "stall", h: "Một file cho mọi loại mạng thì mạng yếu đứng hình", t: "Tải 4 giây phim mất 10 giây. Cứ xem 4 giây lại ngồi chờ 6 giây.", set: { say: { hide: false }, tl: { spans: [{ a: 0, b: 10, t: "phim 0-4 s" }, { a: 10, b: 20, t: "phim 4-8 s" }, { a: 20, b: 30, t: "phim 8-12 s" }, { a: 0, b: 10, t: "chờ", c: "bad", lane: 1 }, { a: 10, b: 14, t: "phát", c: "ok", lane: 1 }, { a: 14, b: 20, t: "đứng", c: "bad", lane: 1 }, { a: 20, b: 24, t: "phát", c: "ok", lane: 1 }, { a: 24, b: 30, t: "đứng", c: "bad", lane: 1 }] } } },
+
+    { p: 2, b: "up", h: "API chỉ ký giấy phép, không nhận file", t: "Trình duyệt xin phép trước. API trả một link **có chữ ký**: đúng một file, đúng một thao tác, hết hạn sau 60 phút.", flows: [
+      { f: "u", to: "api", m: "tên, cỡ file" }, { f: "api", to: "pg", m: "INSERT", set: { pg: { v: "awaiting_upload" } } },
+      { f: "api", to: "u", m: "link đã ký", c: "ok", note: "HMAC trên phương thức, bucket, key và hạn. Sửa một chữ là hỏng chữ ký." },
+      { f: "u", to: "blob", m: "bắt đầu", note: "Kho kiểm chữ ký, trả về một mã upload." }] },
+    { p: 2, b: "up", h: "File được gửi thành từng phần, thẳng vào kho", t: "Ba phần chạy song song. Mạng lại rớt sau phần thứ 5, nhưng lần này năm phần kia đã nằm yên trong kho.", flows: [
+      { f: "u", to: "blob", m: "phần 1..5", n: 5, c: "alt", set: { f: { rows: [{ l: "có 5 trên 8", c: ["1", "2", "3", "4", "5", "", "", ""] }] }, blob: { v: "đang nhận" } } },
+      { f: "u", to: "blob", m: "phần 6", x: true, c: "bad", note: "Phần dở không được ghi: file tạm chỉ đổi tên khi đã đủ." }] },
+    { p: 2, b: "up", h: "Mạng có lại thì hỏi: còn thiếu phần nào?", t: "Trình duyệt nhớ mã upload. Nó hỏi kho rồi chỉ gửi 3 phần còn thiếu, không gửi lại 25 MB đã có.", flows: [
+      { f: "u", to: "blob", m: "đã có gì?" }, { f: "blob", to: "u", m: "có 1..5", c: "ok" },
+      { f: "u", to: "blob", m: "phần 6, 7, 8", n: 3, c: "alt", set: { f: { rows: [{ l: "đủ 8 trên 8", c: ["1", "2", "3", "4", "5", ["6", "ok"], ["7", "ok"], ["8", "ok"]] }] } } },
+      { f: "u", to: "blob", m: "complete 8", c: "ok", note: "Thiếu phần nào là kho từ chối. Đủ thì ghép lại.", set: { blob: { v: "raw/v/1/source.mp4", s: "good" } } }] },
+    { p: 2, b: "up", h: "Chính kho báo đã nhận xong, không phải người dùng", t: "API chỉ tin tin nhắn có chữ ký của kho. Sau đó nó tạo các bước xử lý và xếp bước đầu tiên vào hàng.", flows: [
+      { f: "blob", to: "api", m: "đã có file", c: "ok" },
+      { f: "api", to: "pg", m: "UPDATE", note: "Chỉ đổi nếu đang là `awaiting_upload`, nên tin trùng không tạo việc trùng.", set: { pg: { v: "uploaded, 8 bước" } } },
+      { f: "api", to: "q", m: "XADD inspect", set: { q: { v: "1 việc" } } }] },
+    { p: 2, b: "dag", h: "Xử lý là một đồ thị các bước nhỏ", t: "Bước đầu đọc file gốc để biết cỡ và thời lượng. Nó xong thì năm bước sau mới đủ điều kiện chạy.", flows: [
+      { f: "ins", to: "ins", m: "ffprobe", c: "alt", set: { ins: { v: "xong", s: "good" } } },
+      { f: "ins", to: "a", set: { a: { v: "đang mã hóa", s: "warn" } } }, { f: "ins", to: "b", w: true, set: { b: { v: "đang mã hóa", s: "warn" } } }, { f: "ins", to: "c", w: true, set: { c: { v: "đang mã hóa", s: "warn" } }, note: "Nguồn chỉ có 360p thì bước này được bỏ qua, không phóng to video." }, { f: "ins", to: "img", w: true, set: { img: { v: "đang làm ảnh", s: "warn" } } }] },
+    { p: 2, b: "dag", h: "Bước nào đủ điều kiện thì chạy bước đó", t: "Các mức chạy song song trên nhiều worker. `package` phải chờ **cả ba** mức, `publish` chờ mọi thứ.", flows: [
+      { f: "a", to: "pack", c: "ok", set: { a: { v: "xong", s: "good" } } }, { f: "b", to: "pack", c: "ok", w: true, set: { b: { v: "xong", s: "good" } } },
+      { f: "c", to: "pack", c: "ok", note: "Mức cuối cùng xong, worker đó xếp `package`.", set: { c: { v: "xong", s: "good" }, pack: { v: "xong", s: "good" } } },
+      { f: "img", to: "pub", c: "ok", set: { img: { v: "xong", s: "good" } } }, { f: "pack", to: "pub", c: "ok", w: true, set: { pub: { v: "video sẵn sàng", s: "good" }, t: { hide: false } } }] },
+    { p: 2, b: "run", h: "Hai worker nhận cùng một lời nhắc", t: "Tin trong hàng đợi có thể bị gửi hai lần. Quyền làm việc do một câu UPDATE có điều kiện quyết định: chỉ một người thắng.", flows: [
+      { f: "q", to: "w1", m: "r720" }, { f: "q", to: "w2", m: "r720", w: true, note: "Bản sao của cùng một tin." },
+      { f: "w1", to: "pg", m: "nhận việc", c: "ok", note: "`SET running WHERE status='queued'`: đổi được 1 hàng.", set: { w1: { v: "đang mã hóa 720p", s: "warn" }, pg: { rows: [["r240", "done", "worker 2", "1"], ["r360", "done", "worker 1", "1"], ["r720", "running", "worker 1", "1"]], hl: { 2: "ok" } } } },
+      { f: "w2", to: "pg", m: "nhận việc", c: "off", note: "Không còn `queued`: 0 hàng, bỏ qua.", set: { w2: { v: "bỏ qua, rảnh" } } }] },
+    { p: 2, b: "hls", h: "Trình phát bắt đầu ở mức vừa phải", t: "Danh sách phát cho biết có ba mức và mỗi mức cần bao nhiêu băng thông. Trình phát tải đoạn đầu ở 360p và đo tốc độ.", set: { net: { rows: [["đo khi tải đoạn 0", 90, "nhanh", "ok"]] }, tl: { spans: [0, 1, 2].flatMap((lane) => [0, 1, 2, 3, 4].map((i) => ({ a: i * 4, b: i * 4 + 4, t: "đoạn " + i, lane, c: { "1,0": "ok" }[[lane, i]] || "off" }))) } } },
+    { p: 2, b: "hls", h: "Mạng nhanh thì đoạn sau lấy bản nét hơn", t: "Đo thấy dư băng thông, đoạn 1 và 2 được lấy ở 720p. Không cần báo gì cho máy chủ.", set: { net: { rows: [["đo khi tải đoạn 2", 90, "nhanh", "ok"]] }, tl: { spans: [0, 1, 2].flatMap((lane) => [0, 1, 2, 3, 4].map((i) => ({ a: i * 4, b: i * 4 + 4, t: "đoạn " + i, lane, c: { "1,0": "ok", "0,1": "ok", "0,2": "ok" }[[lane, i]] || "off" }))) } } },
+    { p: 2, b: "hls", h: "Mạng yếu đi thì hạ mức, không đứng hình", t: "Trước đoạn 3 mạng tụt. Trình phát lấy 240p: hình mờ hơn nhưng phim vẫn chạy, và không vấp ở chỗ nối.", set: { net: { rows: [["đo trước đoạn 3", 14, "yếu", "bad"]] }, tl: { spans: [0, 1, 2].flatMap((lane) => [0, 1, 2, 3, 4].map((i) => ({ a: i * 4, b: i * 4 + 4, t: "đoạn " + i, lane, c: { "1,0": "ok", "0,1": "ok", "0,2": "ok", "2,3": "warn", "2,4": "warn" }[[lane, i]] || "off" }))) } } },
+    { p: 2, b: "edge", h: "Rất nhiều người mở cùng lúc, kho gốc chỉ thấy một", t: "Đoạn chưa có trong bộ đệm. CDN cho **một** yêu cầu đi lấy, số còn lại đứng chờ bản đó về.", flows: [
+      { f: "p1", to: "cdn", m: "seg_0000.ts" }, { f: "p2", to: "cdn", m: "seg_0000.ts", w: true }, { f: "p3", to: "cdn", m: "seg_0000.ts", n: 9, w: true },
+      { f: "cdn", to: "blob", m: "lấy một lần", note: "`proxy_cache_lock` giữ những yêu cầu giống nhau lại.", set: { blob: { v: "đã phục vụ 1 lần" } } },
+      { f: "blob", to: "cdn", m: "seg_0000.ts", c: "alt", set: { cdn: { v: "đã có seg_0000.ts", s: "good" } } },
+      { f: "cdn", to: "p3", m: "cùng một bản", n: 9, c: "ok" }] },
+    { p: 2, b: "cnt", h: "Lượt xem được gom lại rồi mới ghi", t: "Ghi thẳng thì hàng nghìn lệnh mỗi giây tranh một hàng. Ở đây Redis cộng dồn, worker ghi một lần mỗi 5 giây.", flows: [
+      { f: "v", to: "app", m: "POST /view", n: 3 }, { f: "app", to: "rd", m: "HINCRBY +1", n: 3, set: { rd: { v: "chờ ghi: 3", s: "warn" } } },
+      { f: "w", to: "rd", m: "RENAME", c: "warn", note: "Nguyên tử: lượt tới sau rơi vào hash mới, không mất.", set: { rd: { v: "chờ ghi: 0", s: "" }, w: { v: "đang cầm 3 lượt", s: "warn" } } },
+      { f: "w", to: "pg", m: "views + 3", c: "ok", set: { pg: { v: "views = 103", s: "good" }, w: { v: "xong", s: "" } } }] },
+
+    { p: 3, b: "run", h: "Worker chết khi đang mã hóa dở", t: "Mỗi bước đang chạy gửi nhịp tim 5 giây một lần. Worker 1 bị giết, nhịp tim im bặt, nhưng bước r720 vẫn ghi trong bảng.", set: { w1: { v: "đang mã hóa 720p", s: "warn" }, pg: { rows: [["r240", "done", "worker 2", "1"], ["r360", "done", "worker 1", "1"], ["r720", "running", "worker 1", "1"]], hl: { 2: "ok" } } }, flows: [
+      { f: "w1", to: "pg", m: "nhịp tim", c: "ok" }, { f: "w1", to: "pg", m: "nhịp tim", x: true, c: "bad", note: "`kill -9`: không kịp báo gì.", set: { w1: { v: "đã chết", s: "down" }, pg: { hl: { 2: "bad" } } } }] },
+    { p: 3, b: "run", h: "Worker khác nhận lại và làm lại từ đầu bước đó", t: "Quá 30 giây không có nhịp tim thì bước được trả về hàng. Chạy lại là an toàn vì mỗi bước **ghi đè** đầu ra của chính nó.", flows: [
+      { f: "w2", to: "pg", m: "ai im quá 30 giây?", c: "warn", set: { pg: { rows: [["r240", "done", "worker 2", "1"], ["r360", "done", "worker 1", "1"], ["r720", "queued", "", "1"]], hl: { 2: "warn" } } } },
+      { f: "w2", to: "q", m: "xếp lại r720" }, { f: "q", to: "w2", m: "r720" },
+      { f: "w2", to: "pg", m: "nhận việc", c: "ok", note: "Tối đa 3 lần, quá thì bước và video thành `failed`.", set: { w2: { v: "mã hóa 720p, lần 2", s: "warn" }, pg: { rows: [["r240", "done", "worker 2", "1"], ["r360", "done", "worker 1", "1"], ["r720", "running", "worker 2", "2"]], hl: { 2: "ok" } } } }] },
+    { p: 3, b: "up", h: "Tin báo xong từ kho bị rớt", t: "API đang khởi động lại đúng lúc kho báo. Kho thử lại tới 8 lần, chờ dài dần từ nửa giây. Hỏng cả 8 lần thì mỗi phút báo lại một lần, vì hồ sơ upload vẫn ghi là **chưa báo**.", set: { pg: { v: "awaiting_upload" }, blob: { v: "raw/v/1/source.mp4", s: "good" }, api: { s: "down", v: "đang khởi động lại" }, f: { rows: [{ l: "đủ 8 trên 8", c: ["1", "2", "3", "4", "5", "6", "7", "8"] }] } }, flows: [
+      { f: "blob", to: "api", m: "đã có file", x: true, c: "bad", note: "Không ai trả lời, chờ 0,5 giây rồi 1 giây rồi 2 giây.", set: { api: { s: "", v: "đã sống lại" } } },
+      { f: "blob", to: "api", m: "đã có file", c: "ok" }, { f: "api", to: "pg", m: "UPDATE", set: { pg: { v: "uploaded, 8 bước" } } }, { f: "api", to: "q", m: "XADD inspect", set: { q: { v: "1 việc" } } }] },
+
+    { p: 4, b: "end", h: "Điều cần giữ lại", t: "Đẩy byte ra khỏi API, đẩy CPU ra worker, đẩy băng thông ra CDN. Máy chủ ứng dụng chỉ còn việc nhẹ." },
+  ],
+  book: {
+    nums: [["130 Gbit/s", "băng thông phát trung bình, chỉ CDN gánh nổi"], ["130 lõi", "CPU mã hóa chạy liên tục cho 50.000 video mỗi ngày"], ["5 MB", "một phần upload; rớt mạng chỉ gửi lại phần thiếu"], ["4 giây", "một đoạn HLS, cũng là nhịp đổi chất lượng"], ["23,5 s so với 64 s", "clip 60 giây: chạy song song so với cộng từng bước"]],
+    ask: ["Đăng file vài GB, rớt mạng không phải gửi lại từ đầu.", "Mọi định dạng gốc thành một bộ file mà trình duyệt nào cũng phát được.", "Bấm là phát trong 1 tới 2 giây, mạng yếu thì hạ mức chứ không đứng.", "Phần lớn lượt tải phải rơi vào CDN vì băng thông là khoản tốn nhất."],
+    naive: [
+      ["Upload cả file qua API", "API gánh hàng GB; rớt mạng là làm lại từ đầu", "Link ký sẵn, gửi từng phần 5 MB thẳng vào kho"],
+      ["Mã hóa ngay trong máy chủ web", "CPU đầy, trang không trả lời", "Hàng đợi và worker riêng, co giãn được"],
+      ["Một file mp4 cho mọi người", "Mạng 1 Mbit/s xem 720p: phát 4 giây, đứng 6 giây", "Nhiều mức, cắt đoạn 4 giây, trình phát tự chọn"],
+      ["Tin lời client báo đã gửi xong", "Báo xong cho file chưa gửi", "Kho tự báo bằng tin có chữ ký"],
+      ["Mỗi lượt xem một câu UPDATE", "Nghìn lệnh tranh khóa của một hàng", "Cộng dồn ở Redis, ghi mỗi 5 giây"],
+    ],
+    flow: [
+      ["Đăng", ["API tạo video và ký link 60 phút", "Trình duyệt gửi 3 phần cùng lúc vào kho", "`complete`: kho ghép và gọi API", "API tạo các bước, xếp `inspect` vào Redis Stream"]],
+      ["Xử lý", ["`inspect` đọc file, bỏ các mức cao hơn nguồn", "Các mức và ảnh chạy song song", "`package` chờ mọi mức rồi viết `master.m3u8`", "`publish` mở video cho người xem"]],
+      ["Xem", ["Trình phát tải `master.m3u8`, chọn 360p trước", "Tải từng đoạn qua CDN, vừa tải vừa đo mạng", "Chọn mức cho đoạn kế tiếp", "Phát 5 giây mới tính một lượt xem"]],
+    ],
+    why: [
+      ["Link ký sẵn", "API không chạm byte, kho không cần biết người dùng", "Ai cầm link trong hạn cũng gửi được"],
+      ["Đồ thị bước nhỏ thay vì một việc lớn", "Song song, hỏng đâu làm lại đó", "Phải quản lý trạng thái và phụ thuộc"],
+      ["Trạng thái ở PostgreSQL, Redis chỉ nhắc", "Mất hay trùng tin đều không sao", "Thêm một lượt ghi database mỗi bước"],
+      ["Ép khung khóa mỗi 4 giây ở mọi mức", "Đổi mức không vấp hình", "Nén kém hơn một chút"],
+      ["Cache đoạn 1 năm, danh sách 60 giây", "CDN giữ được gần như tất cả", "Đoạn không được sửa: nội dung mới phải có id mới"],
+    ],
+    fail: [["Rớt mạng khi đăng", "Hỏi kho đã có phần nào, gửi phần thiếu; phần dở quá 24 giờ bị dọn"], ["Worker chết", "Quá 30 giây không có nhịp tim thì bước được trả về hàng; đo được 28 giây"], ["Một bước lỗi", "Thử tối đa 3 lần, rồi `failed` và có nút thử lại"], ["Tin báo từ kho trùng hoặc rớt", "Trùng thì câu UPDATE có điều kiện bỏ qua; rớt thì kho thử lại 8 lần, rồi mỗi phút một lần tới khi API nhận"], ["Worker chết sau `RENAME` lượt xem", "Số lượt nằm lại trong hash của worker đó, chờ chính nó quay lại ghi"]],
+    fixed: ["Kho báo “đã có file” tối đa 8 lần trong khoảng một phút rồi thôi. API ngừng lâu hơn, hoặc kho khởi động lại giữa chừng, thì video kẹt ở `awaiting_upload` mãi.", "Kho ghi “chưa báo” vào hồ sơ upload trên đĩa. Lúc khởi động và mỗi phút sau đó, kho quét các hồ sơ còn nợ và báo lại cho tới khi API nhận.", "**Chưa chạy thử**: máy viết sách không có Go. Đã thêm test, hãy chạy `go test ./...` trong thư mục `blobstore`.", "Tin báo quan trọng phải nằm trên đĩa trước khi gửi. Đây chính là ý tưởng outbox ở chương [[v2-ch11]]."],
+    terms: [["HLS", "cách phát video bằng nhiều đoạn nhỏ và một danh sách phát"], ["Bitrate", "số bit mỗi giây phim; càng cao càng nét, càng tốn mạng"], ["Khung khóa", "khung hình giải mã được mà không cần khung trước nó"], ["Presigned URL", "link có chữ ký, cho đúng một thao tác trên một file trong một thời hạn"], ["Nhịp tim", "tín hiệu đều đặn báo rằng việc vẫn đang được làm"]],
+    remember: ["Đăng và xem là **hai hệ thống** khác nhau dùng chung một kho.", "Byte không đi qua API, cả lúc lên lẫn lúc xuống.", "Trình phát chọn chất lượng, không phải máy chủ.", "Các mức phải cắt đoạn ở cùng một giây.", "Bước nào cũng ghi đè đầu ra của nó, nên chạy lại là an toàn."],
+    qa: [
+      ["Link có chữ ký ngăn được gì, không ngăn được gì?", "Ngăn ghi vào file khác, bằng phương thức khác, hoặc sau hạn. Không ngăn được người được phép chia sẻ link, cũng không biết nội dung gửi lên có đúng là video hay không."],
+      ["Hai mức mã hóa xong cùng lúc trên hai máy, vì sao `package` không bị xếp hai lần?", "Worker khóa các hàng của video bằng `SELECT … FOR UPDATE` rồi mới xét. Người thứ hai thấy `package` đã là `queued`."],
+      ["50.000 người mở một video mới, cái gì chạm tới máy gốc?", "Một yêu cầu cho danh sách phát và một cho mỗi đoạn ở mỗi mức có người xem. Phần còn lại lấy từ bộ đệm."],
+      ["Lượt đăng tăng gấp 5 vào tối thứ Bảy: chờ hay thêm máy?", "Người đăng chịu được vài phút, nên cho hàng đợi dài ra một chút và thêm worker dần. Nhu cầu gấp hơn thì ưu tiên mức thấp trước để video xem được sớm."],
+      ["Bỏ ép khung khóa cùng nhịp thì sao?", "Các mức cắt đoạn ở những giây khác nhau. Đổi mức sẽ lặp hình, nhảy hình hoặc khựng lại."],
+    ],
+  },
+};
+/* The player. SCENE (tools/book/scenes/*.js) is plain data: boards say where things stand, steps say what
+   changes and which messages travel. State is cumulative while consecutive steps stay on one board. */
+{
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+const md = (s) => esc(s).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
+const PARTS = [["Bài toán", "ink"], ["Cách nghĩ thông thường", "bad"], ["Thiết kế", "go"], ["Khi có sự cố", "warn"], ["Cần nhớ", "ok"]];
+const ICON = {
+  client: ["ink", "M4 5h16v11H4zM2 19h20"], phone: ["ink", "M7 2h10v20H7zM11 18.5h2"], user: ["ink", "M12 4a4 4 0 1 1 0 8 4 4 0 0 1 0-8zM4 21c0-5 4-6.500 8-6.500s8 1.500 8 6.500"],
+  lb: ["run", "M12 6v4M12 10L5 16M12 10l7 6M12 10v6M10 2h4v4h-4zM3 16h4v5H3zM10 16h4v5h-4zM17 16h4v5h-4z"], api: ["run", "M4 4h16v7H4zM4 13h16v7H4zM8 7.500h.01M8 16.500h.01M12 7.500h5M12 16.500h5"],
+  worker: ["run", "M12 8a4 4 0 1 1 0 8 4 4 0 0 1 0-8zM12 2v4M12 18v4M2 12h4M18 12h4M5 5l3 3M16 16l3 3M19 5l-3 3M8 16l-3 3"], search: ["run", "M10 4a6 6 0 1 1 0 12 6 6 0 0 1 0-12zM15 15l6 6"],
+  lock: ["run", "M6 11h12v9H6zM8 11V8a4 4 0 0 1 8 0v3"], clock: ["run", "M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18zM12 7v5l3 3"], chart: ["run", "M4 20V10M10 20V4M16 20v-8M3 20h18"],
+  db: ["data", "M4 6c0-4 16-4 16 0v12c0 4-16 4-16 0zM4 6c0 4 16 4 16 0M4 12c0 4 16 4 16 0"], cache: ["data", "M13 2L5 14h6l-1 8 8-12h-6z"], store: ["data", "M4 6h16l-2 14H6zM4 6c0-3 16-3 16 0"], file: ["data", "M6 3h8l4 4v14H6zM14 3v4h4"],
+  queue: ["queue", "M3 7h18v10H3zM9 7v10M15 7v10"], bell: ["queue", "M6 17V11a6 6 0 0 1 12 0v6zM4 17h16M10 20h4"], mail: ["queue", "M3 6h18v12H3zM3 6l9 7 9-7"],
+  cdn: ["out", "M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18zM3 12h18M12 3c5 5 5 13 0 18M12 3c-5 5-5 13 0 18"], ext: ["out", "M7 18h10a4 4 0 0 0 1-8 6 6 0 0 0-11-1 4.500 4.500 0 0 0 0 9z"], pin: ["out", "M12 21s7-7 7-12a7 7 0 0 0-14 0c0 5 7 12 7 12zM12 7a2 2 0 1 1 0 4 2 2 0 0 1 0-4z"], money: ["out", "M3 6h18v12H3zM12 9a3 3 0 1 1 0 6 3 3 0 0 1 0-6zM6 9v.01M18 15v.01"],
+};
+const icon = (k) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICON[k][1]}"/></svg>`;
+const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+/* ---- widgets: state object -> HTML ---- */
+const tone = (c) => c ? `t-${c}` : "";
+const head = (s) => s.title ? `<h4>${md(s.title)}</h4>` : "";
+const pair = (x) => Array.isArray(x) ? x : [x, x === "" ? "off" : "go"];
+const W = {
+  node: (s) => `<div class="node k-${ICON[s.k][0]} ${s.s ? "s-" + s.s : ""}">${icon(s.k)}<b>${esc(s.n)}</b>${s.sub ? `<small>${esc(s.sub)}</small>` : ""}${s.v ? `<span class="v">${esc(s.v)}</span>` : ""}${s.load !== undefined ? `<div class="load"><i style="width:${Math.min(100, s.load)}%"></i></div>` : ""}</div>`,
+  table: (s) => `<div class="box">${head(s)}<table>${s.cols ? `<tr>${s.cols.map((c) => `<th>${esc(c)}</th>`).join("")}</tr>` : ""}${s.rows.map((r, i) => `<tr class="${tone((s.hl || {})[i])}">${r.map((c) => `<td>${esc(String(c).length < 6 ? String(c).replace(/ /g, "\u00a0") : c)}</td>`).join("")}</tr>`).join("").replace(/ class=""/g, "")}</table></div>`,
+  bars: (s) => `<div class="box">${head(s)}${s.rows.map(([l, v, t, c]) => `<div class="bar ${tone(c || "go")}"><span>${esc(l)}</span><em>${esc(t)}</em><i style="--w:${Math.max(1, Math.min(100, v))}%"></i></div>`).join("")}</div>`,
+  cells: (s) => `<div class="box">${head(s)}${s.rows.map((r) => `<div class="cells">${r.l ? `<span>${esc(r.l)}</span>` : ""}${r.c.map(pair).map(([t, c]) => `<b class="${tone(c)}">${esc(t)}</b>`).join("")}</div>`).join("")}</div>`,
+  code: (s) => `<div class="box">${head(s)}<pre>${esc(s.t)}</pre></div>`,
+  note: (s) => `<div class="note ${tone(s.c || "go")}"><div>${md(s.t)}</div></div>`,
+  time: (s) => {
+    const at = (x) => (x - s.from) / (s.to - s.from) * 100, lanes = s.lanes || [""];
+    return `<div class="box">${head(s)}<div class="time">${lanes.map((l, i) => `<div class="lane ${l ? "named" : ""}">${l ? `<small>${esc(l)}</small>` : ""}${(s.spans || []).filter((x) => (x.lane || 0) === i).map((x) => `<div class="sp ${tone(x.c || "go")}" style="left:${at(x.a)}%;width:${at(x.b) - at(x.a)}%">${esc(x.t)}</div>`).join("")}${(s.marks || []).filter((x) => (x.lane || 0) === i).map((x) => `<div class="mk ${tone(x.c || "go")}" style="left:${at(x.at)}%">${esc(x.t)}</div>`).join("")}</div>`).join("")}<div class="ax">${(s.ticks || [s.from, s.to]).map((x) => `<span>${esc(x)}</span>`).join("")}</div></div></div>`;
+  },
+  ring: (s) => {
+    const p = (a, r) => [150 + r * Math.sin(a * Math.PI / 180), 125 - r * Math.cos(a * Math.PI / 180)];
+    const arc = ({ a, b, c }) => { const [x, y] = p(a, 88), [u, v] = p(b, 88); return `<path class="${tone(c || "go")}" d="M${x} ${y}A88 88 0 ${(b - a + 360) % 360 > 180 ? 1 : 0} 1 ${u} ${v}" fill="none" stroke="var(--c)" stroke-width="9" opacity=".45"/>`; };
+    return `<div class="box">${head(s)}<svg class="ring" viewBox="0 0 300 250"><circle cx="150" cy="125" r="88" fill="none" stroke="var(--line)" stroke-width="3"/>${(s.arcs || []).map(arc).join("")}${(s.nodes || []).map((n) => { const [x, y] = p(n.a, 88), [u, v] = p(n.a, 113); return `<g class="${tone(n.c || "go")}"><circle style="cx:${x}px;cy:${y}px" r="11" fill="var(--c)"/><text x="${u + 12 * Math.sin(n.a * Math.PI / 180)}" y="${v}" font-size="14">${esc(n.t)}</text></g>`; }).join("")}${(s.keys || []).map((k) => { const [x, y] = p(k.a, 88), [u, v] = p(k.a, 64); return `<g class="${tone(k.c || "ink")}"><rect x="${x - 5}" y="${y - 5}" width="10" height="10" fill="var(--c)" stroke="var(--bg)"/><text x="${u}" y="${v}" font-size="13">${esc(k.t)}</text></g>`; }).join("")}</svg></div>`;
+  },
+  map: (s) => {
+    const n = s.n || 0, g = [...Array(Math.max(0, n - 1))].map((_, i) => (i + 1) * 100 / n);
+    return `<div class="box">${head(s)}<svg class="map" viewBox="-1 -1 102 102">${(s.hl || []).map(([c, r, t]) => `<rect class="${tone(t || "go")}" x="${c * 100 / n}" y="${r * 100 / n}" width="${100 / n}" height="${100 / n}" fill="var(--c)" opacity=".22"/>`).join("")}<rect x="0" y="0" width="100" height="100" fill="none" stroke="var(--ink)" stroke-width=".7"/>${g.map((x) => `<path d="M${x} 0V100M0 ${x}H100" stroke="var(--line)" stroke-width=".4"/>`).join("")}${(s.rects || []).map(([x, y, w, h, c, t]) => `<g class="${tone(c || "off")}"><rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${c && c !== "off" ? "color-mix(in srgb, var(--c) 18%, transparent)" : "none"}" stroke="var(--c)" stroke-width=".6"/>${t ? `<text x="${x + w / 2}" y="${y + h / 2}" font-size="5">${esc(t)}</text>` : ""}</g>`).join("")}${(s.lines || []).map((l) => `<path class="${tone(l.c || "go")}" d="M${l.p.map((q) => q.join(" ")).join("L")}" fill="none" stroke="var(--c)" stroke-width="${l.w || 1.3}" stroke-linejoin="round" ${l.dash ? 'stroke-dasharray="3 2"' : ""}/>`).join("")}${(s.circles || []).map((c) => `<circle class="${tone(c.c || "go")}" style="cx:${c.x}px;cy:${c.y}px" r="${c.r}" fill="var(--c)" fill-opacity=".1" stroke="var(--c)" stroke-width=".7"/>`).join("")}${(s.pts || []).map((q) => `<g class="${tone(q.c || "ink")}"><circle style="cx:${q.x}px;cy:${q.y}px" r="${q.r || 2}" fill="var(--c)"/>${q.t ? `<text x="${Math.min(92, Math.max(8, q.x))}" y="${q.y < 8 ? q.y + 6 : q.y - 5}" font-size="5">${esc(q.t)}</text>` : ""}</g>`).join("")}</svg></div>`;
+  },
+  tree: (s) => {
+    const kids = (id) => s.nodes.filter((n) => (n.p ?? null) === id), pos = {}, wide = (n) => Math.max(26, String(n.t).length * 7.4 + 14);
+    let x = 0, deep = 0;
+    const walk = (n, d) => { deep = Math.max(deep, d); const k = kids(n.id); if (!k.length) { pos[n.id] = [x + wide(n) / 2, d]; x += wide(n) + 10; } else { const from = x; k.forEach((c) => walk(c, d + 1)); const mid = (pos[k[0].id][0] + pos[k[k.length - 1].id][0]) / 2; pos[n.id] = [Math.max(mid, from + wide(n) / 2), d]; x = Math.max(x, pos[n.id][0] + wide(n) / 2 + 10); } };
+    kids(null).forEach((n) => walk(n, 0));
+    const y = (d) => 16 + d * 48, w = Math.max(200, x);
+    return `<div class="box">${head(s)}<svg class="tree" viewBox="0 0 ${w} ${y(deep) + 16}" style="max-width:${w * 1.15}px">${s.nodes.filter((n) => n.p !== undefined && n.p !== null).map((n) => `<path class="${tone(n.c || "off")}" d="M${pos[n.p][0]} ${y(pos[n.p][1]) + 13}L${pos[n.id][0]} ${y(pos[n.id][1]) - 13}" stroke="var(--c)" stroke-width="${n.c && n.c !== "off" ? 2.5 : 1.3}"/>`).join("")}${s.nodes.map((n) => { const [a, d] = pos[n.id], v = wide(n); return `<g class="${tone(n.c || "off")}"><rect x="${a - v / 2}" y="${y(d) - 13}" width="${v}" height="26" rx="7" fill="${n.c && n.c !== "off" ? "color-mix(in srgb, var(--c) 20%, var(--bg))" : "var(--bg)"}" stroke="var(--c)" stroke-width="1.6"/><text x="${a}" y="${y(d)}" font-size="13">${esc(n.t)}</text></g>`; }).join("")}</svg></div>`;
+  },
+  line: (s) => {
+    const px = (i, n) => 4 + i * 192 / (n - 1), py = (v) => 92 - v / s.max * 84;
+    return `<div class="box">${head(s)}<svg viewBox="0 0 200 100"><path d="M4 6V92H198" fill="none" stroke="var(--ink)" stroke-width="1"/>${s.mark ? `<path class="t-bad" d="M4 ${py(s.mark.y)}H198" stroke="var(--c)" stroke-dasharray="4 3"/><text x="196" y="${py(s.mark.y) - 6}" font-size="7.5" style="text-anchor:end">${esc(s.mark.t)}</text>` : ""}${s.series.map((l) => `<path class="${tone(l.c || "go")}" d="M${l.pts.map((v, i) => `${px(i, l.pts.length)} ${py(v)}`).join("L")}" fill="none" stroke="var(--c)" stroke-width="2.2" stroke-linejoin="round"/>`).join("")}</svg><div class="cells">${s.series.filter((l) => l.t).map((l) => `<b class="${tone(l.c || "go")}">${esc(l.t)}</b>`).join("")}</div></div>`;
+  },
+};
+const draw = (s) => W[s.w || "node"](s);
+
+/* Replace only what differs, so that widths and positions can glide. */
+function morph(a, b) {
+  if (a.nodeType !== b.nodeType || a.nodeName !== b.nodeName) return a.replaceWith(b.cloneNode(true));
+  if (a.nodeType === 3) { if (a.data !== b.data) a.data = b.data; return; }
+  for (const { name } of [...a.attributes]) if (!b.hasAttribute(name)) a.removeAttribute(name);
+  for (const { name, value } of [...b.attributes]) if (a.getAttribute(name) !== value) a.setAttribute(name, value);
+  const x = [...a.childNodes], y = [...b.childNodes];
+  y.forEach((n, i) => x[i] ? morph(x[i], n) : a.append(n.cloneNode(true)));
+  x.slice(y.length).forEach((n) => n.remove());
+}
+
+/* ---- state of every step: before (when it opens) and after (all its messages delivered) ---- */
+const steps = SCENE.steps, frames = [];
+const patch = (state, set) => { const out = { ...state }; for (const [id, p] of Object.entries(set || {})) out[id] = { ...out[id], ...p }; return out; };
+steps.forEach((s, i) => {
+  const base = i && steps[i - 1].b === s.b && !s.reset ? frames[i - 1].after : SCENE.boards[s.b].items;
+  const before = patch(base, s.set);
+  let after = before;
+  for (const f of s.flows || []) after = patch(after, f.set);
+  frames.push({ before, after });
+});
+
+const standalone = document.body.classList.contains("solo");
+let at = 0, playing = false, frozen = false, board = null, els = {}, clock = 0, last = 0, live = null, handle = 0;
+const speed = () => Number($("speed").value);
+
+/* ---- layout: a grid as written on wide stages; on narrow ones each column becomes a row ---- */
+function place(name) {
+  const b = SCENE.boards[name], grid = $("grid"), narrow = $("stage").clientWidth < 620;
+  grid.innerHTML = "";
+  els = {};
+  grid.style.gridTemplateColumns = `repeat(${narrow ? 12 : b.cols}, minmax(0, 1fr))`;
+  grid.style.gap = narrow ? "38px 10px" : b.cols > 5 ? "34px 40px" : "";
+  const all = Object.entries(b.items);
+  for (const [id, s] of all) {
+    const e = document.createElement("div");
+    e.className = "it";
+    e.innerHTML = draw(s);
+    if (!narrow) { const [c, r, cs = 1, rs = 1] = s.at; e.style.gridArea = `${r} / ${c} / span ${rs} / span ${cs}`; }
+    els[id] = e;
+    grid.append(e);
+  }
+  if (!narrow) return;
+  let row = 1;
+  for (let c = 1; c <= b.cols; c++) {
+    const here = all.filter(([, s]) => s.at[0] === c).sort((x, y) => x[1].at[1] - y[1].at[1]);
+    const nodes = here.filter(([, s]) => !s.w);
+    // Neighbours that talk to each other need room for the line: two stand apart, three stand in a column.
+    const ids = nodes.map(([id]) => id), talk = steps.some((s) => s.b === name && (s.flows || []).some((f) => f.f !== f.to && ids.includes(f.f) && ids.includes(f.to)));
+    const per = talk && nodes.length > 2 ? 1 : 3;
+    for (let i = 0; i < nodes.length; i += per) {
+      const few = nodes.slice(i, i + per), span = few.length === 1 ? 6 : talk ? 5 : 12 / few.length;
+      few.forEach(([id], k) => { els[id].style.gridArea = `${row} / ${few.length === 1 ? 4 : talk ? 1 + k * 7 : 1 + k * span} / span 1 / span ${span}`; });
+      row++;
+    }
+    for (const [id] of here.filter(([, s]) => s.w)) els[id].style.gridArea = `${row++} / 1 / span 1 / span 12`;
+  }
+}
+function fill(state) {
+  for (const [id, e] of Object.entries(els)) {
+    const s = state[id], html = draw(s);
+    if (e.dataset.html !== html) { e.dataset.html = html; const t = document.createElement("template"); t.innerHTML = html; morph(e.firstElementChild, t.content.firstElementChild); }
+    e.classList.toggle("gone", !!s.hide);
+  }
+}
+/* Give everything the height of its tallest state, so that nothing jumps between steps. */
+function measure() {
+  const say = $("say"), flow = $("flow");
+  say.style.minHeight = flow.style.minHeight = $("stage").style.minHeight = "";
+  let hs = 0, hf = 0, hg = 0;
+  const need = {};
+  for (const [name] of Object.entries(SCENE.boards)) {
+    place(name);
+    const high = {};
+    steps.forEach((s, i) => {
+      if (s.b !== name) return;
+      for (const st of [frames[i].before, frames[i].after]) { fill(st); for (const id in els) high[id] = Math.max(high[id] || 0, els[id].firstElementChild.offsetHeight); }
+    });
+    need[name] = high;
+    for (const id in els) els[id].style.minHeight = high[id] + "px";
+    hg = Math.max(hg, $("grid").scrollHeight);
+  }
+  steps.forEach((s, i) => { words(i); hs = Math.max(hs, say.offsetHeight); hf = Math.max(hf, flow.offsetHeight); });
+  say.style.minHeight = hs + "px";
+  flow.style.minHeight = hf + "px";
+  if ($("stage").clientWidth >= 620) $("stage").style.minHeight = Math.min(430, hg + 52) + "px";
+  measure.need = need;
+  board = null;
+}
+
+/* ---- wires ---- */
+const box = (id) => { const g = $("stage").getBoundingClientRect(), r = els[id].firstElementChild.getBoundingClientRect(); return { x: r.left - g.left, y: r.top - g.top, w: r.width, h: r.height }; };
+const mid = (r) => [r.x + r.w / 2, r.y + r.h / 2];
+function clip(r, [tx, ty], gap, [ox, oy]) {
+  const [mx, my] = mid(r), cx = mx + ox, cy = my + oy, dx = tx - cx, dy = ty - cy;
+  const kx = dx ? ((dx > 0 ? r.x + r.w : r.x) - cx) / dx : Infinity, ky = dy ? ((dy > 0 ? r.y + r.h : r.y) - cy) / dy : Infinity;
+  const k = Math.min(kx, ky), len = Math.hypot(dx, dy) || 1;
+  return [cx + dx * k + dx / len * gap, cy + dy * k + dy / len * gap];
+}
+function route(from, to, off, state) {
+  const a = box(from), b = box(to), [ax, ay] = mid(a), [bx, by] = mid(b), len = Math.hypot(bx - ax, by - ay) || 1;
+  if (from === to) return { d: `M${a.x + 14} ${a.y - 2}Q${ax} ${a.y - 26} ${a.x + a.w - 14} ${a.y - 2}`, self: true };
+  const nx = -(by - ay) / len, ny = (bx - ax) / len, S = $("stage");
+  const others = Object.keys(els).filter((id) => id !== from && id !== to && !state[id].hide).map(box);
+  // Bend around the middle of the gap, not of the centres: a wide panel would otherwise swallow the bend.
+  const u = clip(a, [bx, by], 0, [0, 0]), v = clip(b, [ax, ay], 0, [0, 0]), hx = (u[0] + v[0]) / 2, hy = (u[1] + v[1]) / 2;
+  let best = null;
+  for (const bend of [0, 45, -45, 90, -90, 140, -140, 200, -200]) {
+    const c = [hx + nx * (off + bend * 2), hy + ny * (off + bend * 2)], sh = [nx * off, ny * off];
+    const p = clip(a, c, 3, sh), q = clip(b, c, 7, sh);
+    let cost = Math.abs(bend) / 60;
+    for (let i = 1; i < 20; i++) {
+      const t = i / 20, x = (1 - t) ** 2 * p[0] + 2 * t * (1 - t) * c[0] + t * t * q[0], y = (1 - t) ** 2 * p[1] + 2 * t * (1 - t) * c[1] + t * t * q[1];
+      if (others.some((r) => x > r.x - 5 && x < r.x + r.w + 5 && y > r.y - 5 && y < r.y + r.h + 5)) cost += 3;
+      if (x < 4 || y < 4 || x > S.clientWidth - 4 || y > S.clientHeight - 4) cost += 4;
+    }
+    if (!best || cost < best.cost) best = { cost, d: `M${p}Q${c} ${q}`, c, q };
+  }
+  const g = Math.atan2(best.q[1] - best.c[1], best.q[0] - best.c[0]), w = (s) => `${best.q[0] - Math.cos(g + s) * 11} ${best.q[1] - Math.sin(g + s) * 11}`;
+  best.head = `M${w(.5)}L${best.q}L${w(-.5)}`;
+  return best;
+}
+
+function words(i) {
+  const s = steps[i], name = (id) => (!frames[i].after[id].w && frames[i].after[id].n) || frames[i].after[id].title || SCENE.boards[s.b].items[id].label || id;
+  $("say").children[0].textContent = s.h;
+  $("say").children[1].innerHTML = md(s.t);
+  $("flow").innerHTML = (s.flows || []).map((f, k) => `<li data-n="${k + 1}" class="t-${f.c || "go"}"><b>${esc(name(f.f))}${f.f === f.to ? "" : ` → ${esc(name(f.to))}`}${f.m ? `: ${esc(f.m)}` : ""}</b>${md(f.note || "")}</li>`).join("") || `<li class="none">Bước này không có dữ liệu di chuyển.</li>`;
+}
+
+/* ---- one step ---- */
+const DUR = 1250, GAP = 260;
+function open(i) {
+  const s = steps[i], f = frames[i];
+  const fresh = board !== s.b;
+  if (fresh) { place(s.b); for (const id in els) els[id].style.minHeight = measure.need[s.b][id] + "px"; board = s.b; }
+  fill(f.before);
+  words(i);
+  const used = new Set((s.flows || []).flatMap((x) => [x.f, x.to, ...Object.keys(x.set || {})]).concat(Object.keys(s.set || {}), s.keep || []));
+  for (const id in els) els[id].classList.toggle("dim", !!(s.flows || []).length && !used.has(id));
+  const active = new Set((s.flows || []).flatMap((x) => [x.f, x.to]));
+  document.querySelectorAll(".comps dl > div").forEach((e, k) => e.classList.toggle("on", SCENE.comps[k].on.some((id) => active.has(id))));
+  live = { i, flows: [], end: 0 };
+  let t = 200, start = 0;
+  (s.flows || []).forEach((x, k) => { if (!(x.w && k)) start = t; live.flows.push({ ...x, start, stop: start + DUR + (x.n > 1 ? 350 : 0), state: 0 }); t = Math.max(t, live.flows[k].stop + GAP); });
+  live.end = t;
+  wire();
+  clock = calm ? live.end + 1 : 0;
+  $("stage").setAttribute("aria-label", `${s.h}. ${s.t} ` + (s.flows || []).map((x, k) => `${k + 1}. ${$("flow").children[k].textContent}`).join(" "));
+  tick(performance.now(), true);
+}
+function wire() {
+  const svg = document.querySelector(".wires"), over = $("over"), state = frames[live.i].after;
+  svg.innerHTML = over.innerHTML = "";
+  const groups = {};
+  live.flows.forEach((x) => { (groups[[x.f, x.to].sort().join("|")] ||= []).push(x); });
+  live.flows.forEach((x, k) => {
+    const g = groups[[x.f, x.to].sort().join("|")], j = g.indexOf(x), off = (j - (g.length - 1) / 2) * 25 * (x.f < x.to ? 1 : -1);
+    const r = route(x.f, x.to, off, state), e = document.createElementNS("http://www.w3.org/2000/svg", "g");
+    e.innerHTML = `<path d="${r.d}"/><path class="head" d="${r.head || ""}"/>`;
+    e.setAttribute("class", `t-${x.c || "go"}${x.x ? " cut" : ""}`);
+    svg.append(e);
+    x.g = e; x.path = e.firstChild; x.len = x.path.getTotalLength(); x.state = 0;
+    const m = x.path.getPointAtLength(x.len * (r.self ? .9 : g.length > 1 && !x.x ? .36 + .28 * (j / (g.length - 1)) : .5));
+    x.num = Object.assign(document.createElement("div"), { className: `num t-${x.c || "go"}`, textContent: k + 1 });
+    x.num.style.transform = `translate(${m.x - 11}px, ${m.y - 11}px)`;
+    x.num.style.visibility = "hidden";
+    over.append(x.num);
+    x.pk = [...Array(Math.min(9, x.n || 1))].map((_, q) => { const p = document.createElement("span"); p.className = `pk t-${x.c || "go"}${q || !x.m ? " dot" : ""}`; if (!q && x.m) p.textContent = x.m; p.style.visibility = "hidden"; over.append(p); return p; });
+  });
+}
+const ease = (t) => t < .5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2;
+function move() {
+  const s = $("stage"), W = s.clientWidth;
+  let changed = false;
+  live.flows.forEach((x, k) => {
+    const li = $("flow").children[k];
+    if (clock >= x.start && !x.state) { x.state = 1; x.g.classList.add("run"); }
+    const running = clock >= x.start && clock < x.stop;
+    li.className = `t-${x.c || "go"} ${running ? "on" : clock >= x.stop ? "done" : ""}`;
+    x.pk.forEach((p, q) => {
+      const t = (clock - x.start - q * 90) / DUR, stopAt = x.x ? .55 : 1;
+      const on = x.x ? t > 0 && clock < live.end - GAP + 400 && !(clock >= live.end) : t > 0 && t < 1;
+      p.style.visibility = on || (x.x && t > 0 && !q) ? "visible" : "hidden";
+      if (p.style.visibility === "hidden") return;
+      const e = Math.min(ease(Math.min(1, t)), stopAt), pt = x.path.getPointAtLength(x.len * e);
+      if (x.x && e >= stopAt && !q) { p.classList.add("x"); p.classList.remove("dot"); if (!p.dataset.x) { p.dataset.x = 1; p.textContent = `✕ ${x.m || ""}`; } }
+      const w = p.offsetWidth, h = p.offsetHeight;
+      p.style.transform = `translate(${Math.max(4, Math.min(W - w - 4, pt.x - w / 2))}px, ${pt.y - h / 2}px)`;
+    });
+    if (clock >= x.stop && x.state < 2) {
+      x.state = 2; changed = true;
+      if (!x.x) x.num.style.visibility = "visible";
+      if (!x.x && clock < x.stop + 200) { const e = els[x.to]; e.classList.remove("hit"); void e.offsetWidth; e.classList.add("hit"); }
+    }
+  });
+  if (changed) { let st = frames[live.i].before; live.flows.forEach((x) => { if (x.state === 2) st = patch(st, x.set); }); fill(st); }
+}
+function wait() {
+  const s = steps[at], n = (s.h + s.t).length * 42 + (s.flows || []).reduce((a, f) => a + (f.note || "").length * 18, 0);
+  return Math.max(live.end + 900, 1300 + n);
+}
+function tick(now, once) {
+  cancelAnimationFrame(handle);
+  const dt = Math.min(60, now - last);
+  last = now;
+  if (!frozen && !once) clock += dt * speed();
+  move();
+  if (playing && clock >= wait()) { if (at < steps.length - 1) return show(at + 1); playing = false; button(); }
+  if (!frozen && (playing || clock < live.end + 500)) handle = requestAnimationFrame((t) => tick(t));
+}
+const GO = { play: ["Phát", "M7 4v16l13-8z"], pause: ["Tạm dừng", "M6 4h4v16H6zM14 4h4v16h-4z"] };
+function button() { const [l, d] = GO[playing ? "pause" : "play"]; $("go").innerHTML = `<svg viewBox="0 0 24 24"><path d="${d}"/></svg>`; $("go").setAttribute("aria-label", l); $("say").setAttribute("aria-live", playing ? "off" : "polite"); }
+function show(i) {
+  at = Math.max(0, Math.min(steps.length - 1, i));
+  frozen = false;
+  open(at);
+  const s = steps[at];
+  [...$("parts").children].forEach((b, k) => { if (k === s.p) { b.setAttribute("aria-current", "step"); const n = $("parts"); if (b.offsetLeft < n.scrollLeft || b.offsetLeft + b.offsetWidth > n.scrollLeft + n.clientWidth) n.scrollLeft = b.offsetLeft - 20; } else b.removeAttribute("aria-current"); });
+  $("seek").value = at;
+  $("seek").setAttribute("aria-valuetext", `Bước ${at + 1}: ${s.h}`);
+  $("count").textContent = `${at + 1}/${steps.length}`;
+  button();
+  last = performance.now();
+  handle = requestAnimationFrame((t) => tick(t));
+}
+const step = (d) => { playing = false; show(at + d); };
+function toggle() {
+  if (playing) { playing = false; frozen = true; return button(); }
+  playing = true;
+  if (at === steps.length - 1 && clock >= live.end) return show(0);
+  frozen = false; button(); last = performance.now(); tick(last);
+}
+
+$("parts").innerHTML = PARTS.map(([p, c]) => `<button style="--pc:var(--${c})">${p}</button>`).join("");
+[...$("parts").children].forEach((b, k) => { b.onclick = () => { playing = false; show(steps.findIndex((s) => s.p === k)); }; });
+document.querySelector(".comps dl").innerHTML = SCENE.comps.map((c) => `<div class="k-${ICON[c.k][0]}">${icon(c.k)}<dt>${esc(c.n)}</dt><dd>${md(c.role)}</dd><dd>${md(c.miss)}</dd></div>`).join("");
+$("seek").max = steps.length - 1;
+$("go").onclick = toggle;
+$("first").onclick = () => { playing = false; show(0); };
+$("prev").onclick = () => step(-1);
+$("next").onclick = () => step(1);
+$("redo").onclick = () => step(0);
+$("seek").oninput = () => { playing = false; show(Number($("seek").value)); };
+document.addEventListener("keydown", (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey || e.target.matches("select, input") || !(standalone || e.target.closest("#player"))) return;
+  if (e.key === "ArrowRight") step(1);
+  else if (e.key === "ArrowLeft") step(-1);
+  else if (e.key === " " && !e.target.matches("button, a, summary")) { e.preventDefault(); toggle(); }
+});
+playing = standalone && !calm;
+measure();
+show(0);
+let wide = $("stage").clientWidth;
+const again = () => { measure(); const c = clock; show(at); if (c > live.end) clock = live.end + 1; };
+const sized = new ResizeObserver(() => { if ($("stage").clientWidth !== wide) { wide = $("stage").clientWidth; again(); } });
+sized.observe($("stage"));
+document.fonts?.ready.then(again);
+window.player = { show(i) { playing = false; show(i); }, finish() { clock = live.end + 1; tick(performance.now(), true); }, get steps() { return steps; } };
+}
+</script>
+</body>
+</html>

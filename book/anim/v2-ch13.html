@@ -1,0 +1,660 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stock exchange: hoạt hình</title>
+<meta name="claude:search" content="Step-by-step animation in Vietnamese of a stock exchange: a single sequencer, order book matching by price then time, group commit to the journal and a hot standby. Shows failover with epochs, safe resends by client id and the market data path.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;600;700;800&display=swap">
+<style>
+/* Shared by the animation pages and the book: tokens first, then the player. */
+:root { color-scheme: light dark; --bg: light-dark(#ffffff, #0e1116); --ink: light-dark(#0c0f14, #eef1f6); --soft: light-dark(#4d5562, #a7afbd); --line: light-dark(#c9ced6, #3a424f); --pane: light-dark(#f1f3f6, #181d25); --go: light-dark(#0a5cff, #6ea2ff); --ok: light-dark(#00794a, #3ecf8e); --bad: light-dark(#d81e17, #ff7a72); --warn: light-dark(#9a5b00, #ffb938); --alt: light-dark(#7430d9, #bd93ff); --c: var(--go); }
+:root[data-theme=light] { color-scheme: light; }
+:root[data-theme=dark] { color-scheme: dark; }
+* { box-sizing: border-box; min-width: 0; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.55 "Be Vietnam Pro", system-ui, "Segoe UI", sans-serif; overflow-x: clip; }
+button, select, input { font: inherit; color: inherit; }
+button { cursor: pointer; }
+a { color: var(--go); }
+:focus-visible { outline: 3px solid var(--go); outline-offset: 2px; }
+code { font: .9em ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace; background: var(--pane); padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
+.wrap { max-width: 1240px; margin: 0 auto; padding: 0 clamp(16px, 3vw, 32px); }
+.t-go { --c: var(--go); } .t-ok { --c: var(--ok); } .t-bad { --c: var(--bad); } .t-warn { --c: var(--warn); } .t-alt { --c: var(--alt); } .t-off { --c: var(--line); } .t-ink { --c: var(--ink); }
+
+.top { padding-block: 14px 8px; }
+.top a { display: inline-block; padding: 8px 0; margin-right: 20px; font-size: 15px; }
+.top h1 { font-size: clamp(26px, 4vw, 42px); line-height: 1.1; font-weight: 800; margin: 2px 0 0; letter-spacing: -.02em; text-wrap: balance; }
+
+#parts { display: flex; overflow-x: auto; border-bottom: 1px solid var(--line); }
+#parts button { flex: 1 0 auto; min-height: 44px; padding: 6px 12px; background: none; border: 0; border-bottom: 4px solid transparent; color: var(--soft); white-space: nowrap; }
+#parts button[aria-current] { color: var(--ink); font-weight: 600; border-color: var(--pc, var(--go)); }
+#parts button:focus-visible { outline-offset: -4px; }
+#say { padding: 16px 0 10px; }
+#say h2 { font-size: clamp(19px, 2.2vw, 24px); line-height: 1.25; font-weight: 700; margin: 0 0 4px; text-wrap: balance; }
+#say p { margin: 0; max-width: 84ch; }
+
+.show { display: grid; grid-template-columns: minmax(0, 1fr) 290px; gap: 20px; align-items: stretch; }
+#stage { position: relative; background: var(--pane); border-radius: 14px; padding: 26px 22px; }
+#grid { display: grid; gap: 34px 58px; align-items: center; align-content: center; height: 100%; position: relative; z-index: 1; }
+#stage svg.wires { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.wires path { fill: none; stroke: var(--line); stroke-width: 1.5; stroke-dasharray: 4 5; }
+.wires .run path { stroke: var(--c); stroke-width: 3; stroke-dasharray: none; }
+.wires .run.cut path:first-child { stroke-dasharray: 7 6; }
+.wires path.head { display: none; }
+.wires .run path.head { display: block; stroke-linejoin: round; stroke-linecap: round; }
+#over { position: absolute; inset: 0; pointer-events: none; z-index: 2; overflow: clip; border-radius: 14px; }
+.pk { position: absolute; left: 0; top: 0; display: block; background: var(--c); color: var(--bg); font-size: 13px; line-height: 1.25; font-weight: 600; padding: 4px 9px; border-radius: 99px; white-space: nowrap; box-shadow: 0 2px 8px rgb(0 0 0 / .25); }
+.pk.dot { width: 13px; height: 13px; padding: 0; }
+.pk.x { background: var(--bad); }
+.num { position: absolute; left: 0; top: 0; width: 22px; height: 22px; border-radius: 50%; background: var(--bg); border: 2px solid var(--c); color: var(--c); font-size: 13px; font-weight: 700; display: grid; place-items: center; line-height: 1; }
+
+.it { transition: opacity .3s; }
+.it.gone { opacity: 0 !important; visibility: hidden; }
+.it.dim { opacity: .42; }
+.it.dim:has(> .note), .it.dim.note { opacity: 1; }
+.it.hit > * { animation: hit .45s; }
+@keyframes hit { 40% { transform: scale(1.05); box-shadow: 0 0 0 5px color-mix(in srgb, var(--c) 35%, transparent); } }
+.node { background: var(--bg); border: 2px solid var(--ink); border-radius: 10px; padding: 9px 10px; text-align: center; transition: border-color .3s, background .3s; margin: 0 auto; max-width: 190px; min-height: inherit; }
+.node svg { width: 28px; height: 28px; display: block; margin: 0 auto 3px; fill: none; stroke: var(--k); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.node b { display: block; font-size: 14px; line-height: 1.25; font-weight: 700; overflow-wrap: break-word; }
+.node small { display: block; font-size: 13px; line-height: 1.3; color: var(--soft); overflow-wrap: break-word; }
+.node .v { display: inline-block; margin-top: 5px; font-size: 13px; line-height: 1.3; font-weight: 600; color: var(--c); font-variant-numeric: tabular-nums; }
+.node .load { height: 6px; border-radius: 3px; background: var(--pane); margin-top: 6px; overflow: hidden; }
+.node .load i { display: block; height: 100%; background: var(--c); transition: width .5s, background .3s; }
+.node.s-hot { border-color: var(--bad); --c: var(--bad); background: color-mix(in srgb, var(--bad) 9%, var(--bg)); }
+.node.s-good { border-color: var(--ok); --c: var(--ok); }
+.node.s-warn { border-color: var(--warn); --c: var(--warn); }
+.node.s-down { border-style: dashed; border-color: var(--bad); --c: var(--bad); background: repeating-linear-gradient(45deg, var(--bg) 0 8px, color-mix(in srgb, var(--bad) 14%, var(--bg)) 8px 16px); }
+.node.s-off { border-style: dashed; border-color: var(--line); color: var(--soft); }
+.k-ink { --k: var(--ink); } .k-run { --k: var(--go); } .k-data { --k: var(--alt); } .k-queue { --k: var(--warn); } .k-out { --k: var(--ok); }
+
+.box { background: var(--bg); border: 1.5px solid var(--line); border-radius: 10px; padding: 10px 12px; font-size: 13.5px; line-height: 1.4; min-height: inherit; }
+.box h4 { margin: 0 0 7px; font-size: 14px; line-height: 1.25; font-weight: 700; }
+.box table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+.box th { text-align: left; font-weight: 600; color: var(--soft); padding: 2px 8px 4px 0; font-size: 13px; }
+.box td { padding: 4px 8px 4px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; transition: background .3s; }
+.box tr[class] td { background: color-mix(in srgb, var(--c) 15%, transparent); font-weight: 600; }
+.box tr.t-off td { background: none; color: var(--soft); text-decoration: line-through; font-weight: 400; }
+.box .bar { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 1px 8px; margin-top: 6px; }
+.box .bar em { font-style: normal; font-weight: 700; color: var(--c); font-variant-numeric: tabular-nums; }
+.box .bar i { grid-column: 1 / -1; height: 9px; border-radius: 5px; background: var(--pane); overflow: hidden; }
+.box .bar i::before { content: ""; display: block; height: 100%; width: var(--w); background: var(--c); border-radius: 5px; transition: width .6s; }
+.box .cells { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 5px; }
+.box .cells > span { flex-basis: 100%; color: var(--soft); font-size: 13px; }
+.box .cells b { min-width: 28px; min-height: 28px; padding: 3px 7px; border-radius: 6px; border: 1.5px solid var(--c); background: color-mix(in srgb, var(--c) 16%, var(--bg)); font-weight: 600; font-size: 13px; display: grid; place-items: center; text-align: center; font-variant-numeric: tabular-nums; transition: background .3s, border-color .3s; }
+.box .cells b.t-off { background: none; border-style: dashed; color: var(--soft); }
+.box pre { margin: 0; white-space: pre-wrap; font: 13px/1.5 ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace; overflow-wrap: anywhere; }
+.box svg { display: block; width: 100%; height: auto; margin: 0 auto; overflow: visible; }
+.box svg.ring { max-width: 300px; } .box svg.map { max-width: 330px; } .box svg.tree { max-height: 330px; }
+.box svg text { fill: var(--ink); text-anchor: middle; dominant-baseline: central; font-weight: 600; }
+.box svg circle, .box svg rect { transition: cx .6s, cy .6s, r .4s, fill .3s, stroke .3s; }
+.note { background: var(--c); color: var(--bg); border-radius: 10px; padding: 14px 16px; font-weight: 600; font-size: 15px; line-height: 1.4; min-height: inherit; display: grid; align-content: center; }
+.note code { background: none; color: inherit; padding: 0; }
+.time { position: relative; margin-top: 4px; }
+.time .lane { position: relative; height: 34px; border-top: 1px solid var(--line); }
+.time .lane > small { position: absolute; left: 0; top: 1px; font-size: 13px; color: var(--soft); }
+.time .lane.named { height: 52px; } .time .lane.named .sp, .time .lane.named .mk { top: 22px; }
+.time .sp { position: absolute; top: 4px; height: 26px; border-radius: 6px; background: color-mix(in srgb, var(--c) 20%, var(--bg)); border: 1.5px solid var(--c); font-size: 13px; line-height: 22px; font-weight: 600; text-align: center; white-space: nowrap; overflow: hidden; transition: left .5s, width .5s; }
+.time .mk { position: absolute; top: 7px; width: 20px; height: 20px; margin-left: -10px; border-radius: 50%; background: var(--c); color: var(--bg); font-size: 12px; line-height: 20px; text-align: center; font-weight: 700; transition: left .5s; z-index: 1; }
+.time .ax { display: flex; justify-content: space-between; border-top: 1.5px solid var(--ink); font-size: 13px; color: var(--soft); padding-top: 2px; font-variant-numeric: tabular-nums; }
+
+#flow { list-style: none; margin: 0; padding: 0; font-size: 14.5px; line-height: 1.42; }
+#flow li { position: relative; padding: 7px 8px 7px 36px; border-radius: 8px; color: var(--soft); transition: background .3s; }
+#flow li::before { content: attr(data-n); position: absolute; left: 6px; top: 7px; width: 22px; height: 22px; border-radius: 50%; border: 2px solid var(--line); font-size: 13px; font-weight: 700; display: grid; place-items: center; line-height: 1; box-sizing: border-box; }
+#flow li > b:first-child { display: block; font-weight: 600; }
+#flow li.done, #flow li.on { color: var(--ink); }
+#flow li.done::before, #flow li.on::before { border-color: var(--c); color: var(--c); }
+#flow li.on { background: color-mix(in srgb, var(--c) 13%, transparent); }
+#flow li.on::before { background: var(--c); color: var(--bg); }
+#flow .none { padding-left: 8px; } #flow .none::before { display: none; }
+
+#play { position: sticky; bottom: 0; z-index: 4; background: var(--bg); border-top: 1px solid var(--line); margin-top: 14px; }
+#play .wrap { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 4px 16px; align-items: center; padding-block: 8px; }
+.keys { display: flex; gap: 6px; }
+#play button, #play select { min-height: 44px; min-width: 44px; border: 1px solid var(--line); border-radius: 9px; background: var(--pane); padding: 0 10px; }
+#play svg { width: 20px; height: 20px; fill: currentColor; display: block; margin: auto; }
+#play #go { background: var(--ink); border-color: var(--ink); color: var(--bg); min-width: 62px; }
+#seek { width: 100%; height: 32px; accent-color: var(--go); margin: 0; }
+#count { font-size: 14px; color: var(--soft); font-variant-numeric: tabular-nums; white-space: nowrap; margin-right: 10px; }
+
+.comps { padding-block: 30px 48px; }
+.comps h2 { font-size: 24px; line-height: 1.2; font-weight: 800; margin: 0 0 4px; }
+.comps > p { margin: 0 0 14px; color: var(--soft); }
+.comps dl { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); gap: 0 32px; margin: 0; }
+.comps dl > div { display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 0 12px; padding: 13px 0; border-top: 1px solid var(--line); align-content: start; }
+.comps svg { width: 32px; height: 32px; grid-row: span 3; fill: none; stroke: var(--k); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.comps dt { font-weight: 700; } .comps dd { margin: 0; font-size: 15px; }
+.comps dd + dd { color: var(--soft); }
+.comps .on dt { color: var(--go); } .comps .on { border-top: 2px solid var(--go); padding-top: 12px; }
+
+@media (max-width: 900px) {
+  .show { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  #stage { padding: 34px 12px 18px; margin-inline: calc(-1 * clamp(0px, 3vw, 8px)); }
+  #parts button { padding: 6px 10px; font-size: 15px; }
+}
+@media (max-width: 640px) {
+  .node { padding: 7px 5px; } .node b { font-size: 13px; } .node svg { width: 24px; height: 24px; }
+  #play .wrap { grid-template-columns: minmax(0, 1fr) auto; }
+  #seek { grid-column: 1; grid-row: 1; } #count { grid-column: 2; grid-row: 1; margin: 0; }
+  #play .right { display: contents; }
+}
+@media (prefers-reduced-motion: reduce) { *, *::before { transition: none !important; animation: none !important; } }
+</style>
+</head>
+<body class="solo">
+<header class="wrap top"><a href="../v2-ch13.html">← Chương trong sách</a><a href="../index.html">Mục lục</a><h1>Sàn giao dịch chứng khoán</h1></header>
+<section id="player" aria-label="Hoạt hình từng bước">
+<div class="wrap">
+<nav id="parts" aria-label="Các phần"></nav>
+<div id="say" aria-live="polite"><h2></h2><p></p></div>
+<div class="show">
+  <div id="stage" role="img"><svg class="wires" aria-hidden="true"></svg><div id="grid"></div><div id="over" aria-hidden="true"></div></div>
+  <ol id="flow" aria-label="Luồng dữ liệu của bước này"></ol>
+</div>
+</div>
+<div id="play"><div class="wrap">
+  <div class="keys">
+    <button id="first" aria-label="Về đầu"><svg viewBox="0 0 24 24"><path d="M5 5h3v14H5zM20 5v14L9 12z"/></svg></button>
+    <button id="prev" aria-label="Bước trước"><svg viewBox="0 0 24 24"><path d="M17 5v14L6 12z"/></svg></button>
+    <button id="go" aria-label="Phát"></button>
+    <button id="next" aria-label="Bước sau"><svg viewBox="0 0 24 24"><path d="M7 5v14l11-7z"/></svg></button>
+    <button id="redo" aria-label="Chạy lại bước này"><svg viewBox="0 0 24 24"><path d="M12 5V1L6 6l6 5V7a5 5 0 1 1-5 5H5a7 7 0 1 0 7-7z"/></svg></button>
+  </div>
+  <input id="seek" type="range" min="0" value="0" aria-label="Kéo tới bước">
+  <div class="right"><span id="count"></span>
+  <select id="speed" aria-label="Tốc độ"><option value="0.6">0.6×</option><option value="1" selected>1×</option><option value="1.5">1.5×</option><option value="2.5">2.5×</option></select></div>
+</div></div>
+<div class="wrap comps"><h2>Ai làm việc gì</h2><p>Thành phần đang tham gia bước trên màn hình được tô màu.</p><dl></dl></div>
+</section>
+<script>
+const SCENE = (() => {
+  const J = [["101", "nd01 bán 10 giá 25.500"], ["102", "nd02 bán 10 giá 25.500"], ["103", "nd03 mua 15 giá 25.500"]];
+  const E3 = ["", ""];
+  const acc = (who, free, held, sh) => ({ title: `Tài khoản ${who}`, rows: [["Tự do", free], ["Giữ", held], ["Cổ phiếu", sh]] });
+  const O104 = ["104", "nd07 mua 30"], O105 = ["105", "nd12 bán 5"];
+  return {
+  id: "v2-ch13", vol: 2, ch: 13, title: "Stock exchange", vi: "Sàn giao dịch chứng khoán", folder: "vol2/ch13-stock-exchange",
+  one: "Mọi lệnh đi qua **một hàng đợi có đánh số**, ghi nhật ký theo nhóm rồi khớp trong RAM; máy dự phòng chép nhật ký và khớp lại y hệt để thế chỗ khi máy chính sập.",
+  search: "Step-by-step animation in Vietnamese of a stock exchange: a single sequencer, order book matching by price then time, group commit to the journal and a hot standby. Shows failover with epochs, safe resends by client id and the market data path.",
+  comps: [
+    { n: "Gateway", k: "api", on: ["gw"], role: "Cửa duy nhất: chặn lệnh sai giá, giới hạn tốc độ, tìm máy chính, gửi lại bằng mã lệnh cũ, ra quyết định nâng máy dự phòng.", miss: "Thiếu nó: lệnh rác chiếm chỗ trên đường ghi duy nhất." },
+    { n: "Bộ đánh số", k: "queue", on: ["sq"], role: "Người ghi **duy nhất**. Gom các lệnh đang chờ, đánh số `seq` liên tiếp, ghi rồi mới khớp.", miss: "Có hai bộ đánh số thì không ai nói được lệnh nào tới trước." },
+    { n: "Máy khớp lệnh", k: "worker", on: ["a", "b", "e", "ex", "en", "ea", "eb"], role: "Giữ sổ lệnh trong RAM, khớp theo giá rồi theo thời gian. Cùng nhật ký thì ra cùng kết quả.", miss: "Máy dự phòng không khớp y hệt thì lên thay là sai sổ." },
+    { n: "Nhật ký", k: "file", on: ["jr", "ja", "jb", "jt"], role: "Dãy lệnh đầu vào trên đĩa, có `seq` và CRC. Chạy lại là có lại sổ lệnh.", miss: "Thiếu nó: sập là mất hết lệnh đang chờ." },
+    { n: "Sổ lệnh", k: "chart", on: ["bk", "sell", "buy", "q"], role: "Hai phía mua và bán, xếp theo giá tốt nhất, cùng giá thì ai tới trước đứng trước.", miss: "Thiếu nó: phải quét cả bảng lệnh mỗi lần khớp." },
+    { n: "Reporter", k: "worker", on: ["rp"], role: "Chép sự kiện sang PostgreSQL theo lô, kèm con trỏ. Vẽ nến và tra lịch sử lấy từ đây.", miss: "Thiếu nó: ai xem lịch sử cũng phải hỏi máy khớp lệnh." },
+  ],
+  boards: {
+    bare: { cols: 4, items: {
+      a: { k: "user", at: [1, 1], n: "nd01", sub: "tới trước" }, c: { k: "user", at: [1, 2], n: "nd02", sub: "tới sau" }, d: { k: "user", at: [1, 3], n: "nd03", sub: "người mua" },
+      ex: { k: "worker", at: [2, 2], n: "Sàn" },
+      q: { w: "cells", at: [3, 1, 2, 3], title: "Hàng đợi bán MAY, giá 25.500 ₫", rows: [{ l: "đứng trước thì khớp trước", c: ["", ""] }] },
+    } },
+    naive: { cols: 4, items: {
+      a: { k: "user", at: [1, 1], n: "nd03", sub: "tới trước" }, c: { k: "user", at: [1, 2], n: "nd04", sub: "tới sau" },
+      ea: { k: "api", at: [2, 1], n: "Máy khớp 1" }, eb: { k: "api", at: [2, 2], n: "Máy khớp 2" },
+      t: { w: "table", at: [3, 1, 2, 1], title: "Cơ sở dữ liệu: lệnh bán", cols: ["Người bán", "Còn lại"], rows: [["nd01", "10"]] },
+      r: { w: "table", at: [3, 2, 2, 1], title: "Đã khớp", cols: ["Người mua", "Số lượng"], rows: [E3, E3] },
+    } },
+    fsync: { cols: 1, items: { tl: { w: "time", at: [1, 1], title: "4 lệnh tới cùng lúc, mỗi lần chờ ghi đĩa khoảng 0,2 ms", label: "Trục thời gian", from: 0, to: 1, ticks: ["0 ms", "0,5 ms", "1 ms"], lanes: ["Mỗi lệnh ghi một lần", "Cả nhóm ghi một lần"], spans: [0, 1, 2, 3].map((i) => ({ a: i * .2, b: i * .2 + .2, t: `lệnh ${i + 1}`, c: "warn" })) } } },
+    ram: { cols: 4, items: {
+      u: { k: "user", at: [1, 1], n: "Người đặt lệnh" }, e: { k: "worker", at: [2, 1], n: "Máy khớp lệnh", sub: "chỉ giữ trong RAM" },
+      bk: { w: "table", at: [3, 1, 2, 1], title: "Sổ lệnh trong RAM", cols: ["Ai", "Lệnh"], rows: [["nd01", "bán 10 giá 25.500"], ["nd07", "mua 30 giá 25.400"]] },
+    } },
+    path: { cols: 5, items: {
+      u: { k: "user", at: [1, 2], n: "Người đặt lệnh" }, gw: { k: "api", at: [2, 2], n: "Gateway" }, sq: { k: "queue", at: [3, 2], n: "Bộ đánh số", sub: "một luồng ghi" },
+      jr: { w: "table", at: [4, 1, 2, 1], title: "Nhật ký trên đĩa", cols: ["seq", "Lệnh"], rows: [E3, E3, E3] },
+      bk: { w: "table", at: [4, 3, 2, 1], title: "Sổ lệnh trong RAM", cols: ["Bán", "Còn"], rows: [["trống", ""]] },
+    } },
+    lob: { cols: 4, items: {
+      n: { k: "user", at: [1, 1], n: "nd03", sub: "mua 15 giá 25.500" },
+      ac: { w: "table", at: [1, 2], ...acc("nd03", "1.000.000", "0", "0") },
+      sell: { w: "cells", at: [2, 1, 2, 1], title: "Bên bán: giá thấp nhất trước", rows: [{ l: "25.500", c: ["nd01 10", "nd02 10"] }, { l: "25.600", c: ["nd05 20"] }] },
+      buy: { w: "cells", at: [2, 2, 2, 1], title: "Bên mua: giá cao nhất trước", rows: [{ l: "25.400", c: [["nd07 30", "alt"]] }, { l: "25.350", c: [["nd08 5", "alt"], ["nd09 12", "alt"]] }] },
+      tr: { w: "table", at: [4, 1], title: "Vừa khớp", cols: ["Với ai", "Giá"], rows: [E3, E3] },
+    } },
+    rate: { cols: 2, items: {
+      t: { w: "bars", at: [1, 1], title: "Lệnh mỗi giây", rows: [["1 luồng, 1,0 lệnh mỗi lần ghi", 7, "723"], ["4 luồng, 2,0 lệnh mỗi lần ghi", 19, "1.845"], ["16 luồng, 7,7 lệnh mỗi lần ghi", 57, "5.542"], ["64 luồng, 23,3 lệnh mỗi lần ghi", 100, "9.677", "ok"]] },
+      l: { w: "bars", at: [2, 1], title: "Độ trễ giữa (p50)", rows: [["1 luồng", 20, "1,11 ms"], ["4 luồng", 39, "2,15 ms"], ["16 luồng", 47, "2,56 ms"], ["64 luồng", 100, "5,46 ms", "warn"]] },
+    } },
+    pair: { cols: 4, items: {
+      gw: { k: "api", at: [1, 2], n: "Gateway" },
+      a: { k: "worker", at: [2, 1], n: "engine-a", sub: "máy chính, epoch 2", s: "good" }, b: { k: "worker", at: [2, 3], n: "engine-b", sub: "máy dự phòng" },
+      ja: { w: "table", at: [3, 1, 2, 1], title: "Nhật ký của A", cols: ["seq", "Lệnh"], rows: [["103", J[2][1]], E3, E3, E3] }, jb: { w: "table", at: [3, 3, 2, 1], title: "Nhật ký của B", cols: ["seq", "Lệnh"], rows: [["103", J[2][1]], E3, E3, E3] },
+    } },
+    out: { cols: 5, items: {
+      en: { k: "worker", at: [1, 2], n: "Máy chính" }, gw: { k: "api", at: [2, 2], n: "Gateway" },
+      w: { k: "client", at: [3, 1], n: "Trình duyệt", sub: "bảng giá" }, rp: { k: "worker", at: [3, 3], n: "Reporter", v: "đã chép tới 50" },
+      say: { w: "note", at: [4, 1, 2, 1], t: "Đường khớp lệnh **không bao giờ chờ** PostgreSQL.", c: "go" },
+      pg: { w: "table", at: [4, 3, 2, 1], title: "PostgreSQL", cols: ["Mục", "Giá trị"], rows: [["Con trỏ eseq", "50"], ["Sự kiện đã lưu", "50"]] },
+    } },
+    tail: { cols: 4, items: {
+      e: { k: "worker", at: [1, 1], n: "Máy khớp lệnh", sub: "vừa khởi động lại" },
+      jt: { w: "table", at: [2, 1, 3, 1], title: "Nhật ký trên đĩa", cols: ["seq", "Lệnh", "CRC"], rows: [["101", J[0][1], "đúng"], ["102", J[1][1], "đúng"], ["103", "nd03 mu", "sai"]] },
+    } },
+    end: { cols: 2, items: {
+      l: { w: "table", at: [1, 1], title: "Khi máy chính sập giữa lúc đang bắn lệnh", cols: ["Đo được", "Kết quả"], rows: [["Từ lúc sập tới lúc nhận lệnh lại", "khoảng 1,8 giây"], ["Lệnh phải gửi lại", "8"], ["Trả lời duplicate", "4"], ["Lệnh báo lỗi", "0"]], hl: { 3: "ok" } },
+      n: { w: "note", at: [2, 1], t: "**Đánh số, ghi, rồi mới khớp.** Cùng dãy lệnh thì cùng kết quả, nên máy nào cũng dựng lại được.", c: "ok" },
+    } },
+  },
+  steps: [
+    { p: 0, b: "bare", h: "Cùng một giá thì ai đặt trước khớp trước", t: "nd01 và nd02 cùng bán 10 cổ phiếu MAY giá 25.500 ₫. Có người mua 15. Công bằng nghĩa là nd01 bán hết trước, nd02 bán phần còn lại.", flows: [
+      { f: "a", to: "ex", m: "bán 10" }, { f: "ex", to: "q", m: "xếp hàng", set: { q: { rows: [{ l: "đứng trước thì khớp trước", c: ["nd01 10", ""] }] } } }, { f: "c", to: "ex", m: "bán 10" }, { f: "ex", to: "q", m: "xếp hàng", set: { q: { rows: [{ l: "đứng trước thì khớp trước", c: ["nd01 10", "nd02 10"] }] } } },
+      { f: "d", to: "ex", m: "mua 15", c: "ok" }, { f: "ex", to: "q", m: "khớp 10 rồi 5", c: "ok", set: { q: { rows: [{ l: "nd01 đã bán hết 10, nd02 bán 5 và còn 5", c: ["", "nd02 5"] }] } } }] },
+
+    { p: 1, b: "naive", h: "Ý đầu tiên: nhiều máy khớp chung một cơ sở dữ liệu", t: "Đông người thì thêm máy, nghe rất tự nhiên. Nhưng nd03 đặt trước lại rơi vào **máy đang bận**, còn nd04 đặt sau gặp máy rảnh.", set: { ea: { s: "hot", v: "đang bận", load: 95 }, eb: { v: "rảnh", load: 10 } }, flows: [
+      { f: "a", to: "ea", m: "mua 10" }, { f: "c", to: "eb", m: "mua 10" }, { f: "eb", to: "t", m: "lấy 10", c: "bad", set: { t: { rows: [["nd01", "0"]] }, r: { rows: [["nd04", "10"], E3] } } }, { f: "ea", to: "t", m: "hết hàng", x: true, c: "bad", note: "Người tới trước lại về tay không." }], keep: ["r"] },
+    { p: 1, b: "naive", reset: true, h: "Hai máy cùng đọc thấy còn 10", t: "Nếu không khóa, hai máy cùng lấy một lệnh bán: **bán 20 trong khi chỉ có 10**. Nếu khóa, mọi máy lại đứng chờ nhau ở đúng một dòng.", flows: [
+      { f: "t", to: "ea", m: "còn 10", c: "warn" }, { f: "t", to: "eb", m: "còn 10", c: "warn", w: true }, { f: "ea", to: "r", m: "nd03 mua 10", c: "bad", set: { r: { rows: [["nd03", "10"], E3] } } }, { f: "eb", to: "r", m: "nd04 mua 10", c: "bad", w: true, set: { r: { rows: [["nd03", "10"], ["nd04", "10"]], hl: { 0: "bad", 1: "bad" } }, t: { rows: [["nd01", "0, đã bán tới 20"]], hl: { 0: "bad" } } } }] },
+    { p: 1, b: "fsync", h: "Một máy thì công bằng, nhưng ghi đĩa từng lệnh quá chậm", t: "Muốn chắc chắn thì phải chờ đĩa xác nhận, gọi là fsync. Mỗi lệnh một lần chờ thì trần chỉ là vài nghìn lệnh mỗi giây.", set: { tl: { lanes: ["Mỗi lệnh ghi một lần", ""] } } },
+    { p: 1, b: "ram", h: "Bỏ luôn việc ghi đĩa cho nhanh thì sập là mất sổ", t: "Mọi lệnh đang chờ chỉ nằm trong RAM. Máy khởi động lại với sổ trống, không ai biết ai đứng trước ai.", flows: [
+      { f: "u", to: "e", m: "bán 20" }, { f: "e", to: "u", m: "đã nhận", c: "ok" }, { f: "e", to: "bk", m: "chưa lưu đĩa", x: true, c: "bad", set: { e: { s: "down", v: "đã sập" }, bk: { rows: [["trống", ""], E3], hl: { 0: "bad" } } } }] },
+
+    { p: 2, b: "path", h: "Chặn lệnh sai ngay ở cửa", t: "Những kiểm tra rẻ làm ở gateway: bước giá, biên độ ±7%, tối đa 200 lệnh mỗi giây cho mỗi tài khoản. Lệnh rác không được chiếm chỗ trên đường ghi duy nhất.", flows: [
+      { f: "u", to: "gw", m: "mua MAY giá 30.000", c: "warn" }, { f: "gw", to: "gw", m: "ngoài biên độ", note: "Giá tham chiếu 25.000, chỉ nhận 23.250 tới 26.750." }, { f: "gw", to: "u", m: "từ chối", c: "bad", note: "Bộ đánh số không hề thấy lệnh này." }], keep: ["sq"] },
+    { p: 2, b: "path", h: "Đánh số, ghi nhật ký, rồi mới khớp", t: "Mọi lệnh qua **một** bộ đánh số. Số `seq` chính là thứ tự công bằng. Lệnh nằm trên đĩa trước khi chạm vào sổ lệnh.", flows: [
+      { f: "gw", to: "sq", m: "3 lệnh đang chờ", n: 3 }, { f: "sq", to: "jr", m: "101 tới 103, ghi 1 lần", c: "ok", note: "Một lần fsync cho cả nhóm.", set: { jr: { rows: J, hl: { 0: "ok", 1: "ok", 2: "ok" } } } },
+      { f: "sq", to: "bk", m: "khớp theo seq", set: { bk: { rows: [["nd02 giá 25.500", "5"]] } } }, { f: "sq", to: "gw", m: "kết quả", c: "ok" }, { f: "gw", to: "u", m: "đã khớp", c: "ok" }] },
+    { p: 2, b: "lob", h: "Khớp giá tốt nhất trước, cùng giá thì theo hàng", t: "nd03 mua 15 giá 25.500 ₫. Lệnh mua **giữ tiền ngay**, rồi ăn dần từ đầu hàng cho tới khi đủ.", flows: [
+      { f: "n", to: "ac", m: "giữ 382.500 ₫", note: "15 × 25.500.", set: { ac: acc("nd03", "617.500", "382.500", "0") } }, { f: "n", to: "sell", m: "mua 15" },
+      { f: "sell", to: "tr", m: "nd01: 10", c: "ok", set: { sell: { rows: [{ l: "25.500", c: ["nd02 10"] }, { l: "25.600", c: ["nd05 20"] }] }, tr: { rows: [["nd01: 10", "25.500"], E3] }, ac: acc("nd03", "617.500", "127.500", "10") } },
+      { f: "sell", to: "tr", m: "nd02: 5", c: "ok", note: "nd02 còn 5, vẫn đứng đầu hàng.", set: { sell: { rows: [{ l: "25.500", c: ["nd02 5"] }, { l: "25.600", c: ["nd05 20"] }] }, tr: { rows: [["nd01: 10", "25.500"], ["nd02: 5", "25.500"]] }, ac: acc("nd03", "617.500", "0", "15") } }] },
+    { p: 2, b: "lob", h: "Giá khớp là giá của lệnh đang nằm chờ", t: "nd04 chịu mua tới 25.600, nhưng gặp người bán 25.500 thì chỉ trả **25.500**. Phần giữ thừa được trả lại ngay.", set: { n: { n: "nd04", sub: "mua 5 giá 25.600" }, ac: acc("nd04", "1.000.000", "0", "0"), tr: { rows: [E3, E3] } }, flows: [
+      { f: "n", to: "ac", m: "giữ 128.000 ₫", note: "5 × 25.600.", set: { ac: acc("nd04", "872.000", "128.000", "0") } }, { f: "n", to: "sell", m: "mua 5" },
+      { f: "sell", to: "tr", m: "nd02: 5", c: "ok", note: "Trả 127.500, nhận lại 500 ₫.", set: { sell: { rows: [{ l: "25.500", c: [""] }, { l: "25.600", c: ["nd05 20"] }] }, tr: { rows: [["nd02: 5", "25.500"], E3] }, ac: acc("nd04", "872.500", "0", "5") } }] },
+    { p: 2, b: "lob", h: "Không khớp hết thì nằm chờ hoặc hủy, tùy loại lệnh", t: "Lệnh GTC để phần còn lại nằm trong sổ. Lệnh IOC thì **hủy ngay** phần còn lại. nd06 dùng IOC mua 30, mà bên bán chỉ có 20.", set: { n: { n: "nd06", sub: "mua 30 giá 25.600, IOC" }, ac: acc("nd06", "1.000.000", "0", "0"), tr: { rows: [E3, E3] } }, flows: [
+      { f: "n", to: "ac", m: "giữ 768.000 ₫", note: "30 × 25.600.", set: { ac: acc("nd06", "232.000", "768.000", "0") } }, { f: "n", to: "sell", m: "mua 30" },
+      { f: "sell", to: "tr", m: "nd05: 20", c: "ok", set: { sell: { rows: [{ l: "25.500", c: [""] }, { l: "25.600", c: [""] }] }, tr: { rows: [["nd05: 20", "25.600"], E3] }, ac: acc("nd06", "232.000", "256.000", "20") } },
+      { f: "n", to: "ac", m: "hủy 10, trả tiền giữ", c: "warn", note: "10 × 25.600 = 256.000 về lại tiền tự do.", set: { ac: acc("nd06", "488.000", "0", "20") } }] },
+    { p: 2, b: "fsync", h: "Gom nhóm: nhiều lệnh dùng chung một lần ghi đĩa", t: "Trong lúc đĩa đang ghi, lệnh mới cứ xếp hàng. Lần ghi sau chở **tất cả** những lệnh đang chờ, tối đa 512.", set: { tl: { spans: [...[0, 1, 2, 3].map((i) => ({ a: i * .2, b: i * .2 + .2, t: `lệnh ${i + 1}`, c: "warn" })), { a: 0, b: .2, t: "4 lệnh", c: "ok", lane: 1 }] } } },
+    { p: 2, b: "rate", h: "Càng đông, mỗi lần ghi càng chở được nhiều", t: "Từ 1 lên 64 luồng gửi song song: số lệnh mỗi giây tăng hơn 13 lần, đổi lại mỗi lệnh chờ lâu hơn khoảng 5 lần. Độ trễ này gồm cả HTTP và chờ máy dự phòng." },
+    { p: 2, b: "pair", h: "Máy dự phòng nóng chép nhật ký từng nhóm", t: "B liên tục hỏi xin nhật ký tiếp theo. Mỗi câu hỏi cũng là lời báo **đã lưu tới đâu**. A chờ lời báo đó, tối đa 200 ms, rồi mới trả lời khách.", flows: [
+      { f: "gw", to: "a", m: "nd07 mua 30" }, { f: "a", to: "ja", m: "104, rồi khớp", c: "ok", set: { ja: { rows: [["103", J[2][1]], O104, E3, E3], hl: { 1: "ok" } } } }, { f: "b", to: "a", m: "cho tôi sau 103", c: "alt" }, { f: "a", to: "b", m: "dòng 104", c: "alt" }, { f: "b", to: "jb", m: "lưu 104", c: "ok", set: { jb: { rows: [["103", J[2][1]], O104, E3, E3], hl: { 1: "ok" } } } },
+      { f: "b", to: "a", m: "cho tôi sau 104", c: "alt", note: "Nghĩa là B đã có 104." }, { f: "a", to: "gw", m: "đã nhận lệnh", c: "ok" }] },
+    { p: 2, b: "pair", h: "Nhật ký lưu lệnh, không lưu kết quả", t: "Máy khớp lệnh không đọc đồng hồ, mạng hay số ngẫu nhiên. Giờ của lệnh cũng lấy từ nhật ký. Vì vậy **cùng dãy lệnh thì cùng sổ lệnh**.", flows: [
+      { f: "ja", to: "a", m: "khớp 104", set: { a: { v: "cùng dấu vân tay" } } }, { f: "jb", to: "b", m: "khớp 104", w: true, note: "B luôn có sẵn sổ lệnh, lên thay là chạy được ngay.", set: { b: { v: "cùng dấu vân tay" } } }] },
+    { p: 2, b: "out", h: "Người xem và người tra lịch sử đứng ngoài đường khớp lệnh", t: "Bảng giá nhận một luồng tin mỗi 100 ms. Lịch sử và nến do reporter chép dần sang PostgreSQL.", flows: [
+      { f: "en", to: "gw", m: "tin mới, 10 lần mỗi giây" }, { f: "gw", to: "w", m: "10 mức giá, giao dịch", c: "ok" }, { f: "rp", to: "gw", m: "sự kiện sau 50?", c: "alt" }, { f: "gw", to: "rp", m: "51 tới 60", c: "alt" }, { f: "rp", to: "pg", m: "cả lô kèm con trỏ", c: "ok", note: "Trong một giao dịch.", set: { pg: { rows: [["Con trỏ eseq", "60"], ["Sự kiện đã lưu", "60"]], hl: { 0: "ok", 1: "ok" } }, rp: { v: "đã chép tới 60" } } }], keep: ["say"] },
+
+    { p: 3, b: "pair", reset: true, h: "Máy chính sập ngay sau khi ghi thêm một lệnh", t: "A đã ghi 105 nhưng B chưa kịp chép. Gateway hỏi thăm mỗi 0,3 giây, không thấy trả lời quá **1,5 giây** thì nâng B lên và tăng epoch, tức số nhiệm kỳ.", set: { ja: { rows: [["103", J[2][1]], O104, O105, E3], hl: { 2: "warn" } }, jb: { rows: [["103", J[2][1]], O104, E3, E3] }, a: { s: "down", sub: "epoch 2", v: "đã sập" } }, flows: [
+      { f: "gw", to: "a", m: "còn sống không?", x: true, c: "bad" }, { f: "gw", to: "gw", m: "chờ quá 1,5 giây", c: "warn" }, { f: "gw", to: "b", m: "lên làm máy chính", c: "ok", set: { b: { sub: "máy chính, epoch 3", s: "good" } } }] },
+    { p: 3, b: "pair", h: "Gửi lại những lệnh chưa có trả lời, bằng mã cũ", t: "Gateway không biết A đã kịp làm gì, nên gửi lại hết. Mã lệnh của khách giúp B phân biệt lệnh **đã có** với lệnh thật sự mới.", flows: [
+      { f: "gw", to: "b", m: "nd07 mua 30, gửi lại", c: "warn" }, { f: "b", to: "gw", m: "duplicate", c: "ok", note: "Đã chép kịp ở seq 104, không đặt lần hai." }, { f: "gw", to: "b", m: "nd15 mua 3" }, { f: "b", to: "jb", m: "105", c: "ok", note: "Một lệnh mới chen vào trước.", set: { jb: { rows: [["103", J[2][1]], O104, ["105", "nd15 mua 3"], E3], hl: { 2: "ok" } } } },
+      { f: "gw", to: "b", m: "nd12 bán 5, gửi lại", c: "warn" }, { f: "b", to: "jb", m: "106", c: "ok", note: "B chưa từng thấy, nên nhận như lệnh mới.", set: { jb: { rows: [["103", J[2][1]], O104, ["105", "nd15 mua 3"], ["106", "nd12 bán 5"]], hl: { 2: "ok", 3: "ok" } } } }] },
+    { p: 3, b: "pair", h: "Máy cũ sống lại và vẫn tưởng mình là máy chính", t: "Hai nhật ký đã khác nhau từ dòng 105. Epoch 2 nhỏ hơn 3, nên A phải **xóa nhật ký của mình** và chép lại từ B.", set: { a: { s: "warn", sub: "tưởng là chính, epoch 2", v: "vừa sống lại" }, jb: { hl: {} }, ja: { hl: { 2: "bad" } } }, flows: [
+      { f: "gw", to: "a", m: "đi theo B, epoch 3", c: "warn" }, { f: "a", to: "ja", m: "xóa", c: "bad", note: "Dòng 105 của A chưa từng được xác nhận với ai.", set: { ja: { rows: [E3, E3, E3, E3], hl: {} } } }, { f: "a", to: "b", m: "cho tôi từ đầu", c: "alt" }, { f: "b", to: "a", m: "toàn bộ nhật ký", c: "alt" },
+      { f: "a", to: "ja", m: "chép lại", c: "ok", set: { ja: { rows: [["103", J[2][1]], O104, ["105", "nd15 mua 3"], ["106", "nd12 bán 5"]], hl: { 2: "ok", 3: "ok" } }, a: { s: "", sub: "máy dự phòng, epoch 3", v: "cùng dấu vân tay" } } }] },
+    { p: 3, b: "tail", h: "Mất điện khi đang ghi dở một dòng", t: "Lúc khởi động, máy đọc từ đầu và kiểm từng dòng. Gặp dòng sai CRC hoặc sai số thứ tự thì **cắt bỏ phần đuôi**. Đo thật: chạy lại 17.394 lệnh trong 146 ms.", flows: [
+      { f: "e", to: "jt", m: "đọc, kiểm CRC", c: "alt", set: { jt: { hl: { 0: "ok", 1: "ok", 2: "bad" } } } }, { f: "e", to: "jt", m: "cắt từ dòng 103", c: "warn", note: "Khách của lệnh này chưa nhận trả lời, nên sẽ gửi lại.", set: { jt: { hl: { 0: "ok", 1: "ok", 2: "off" } } } }, { f: "jt", to: "e", m: "chạy lại 101, 102", c: "ok", set: { e: { v: "có lại sổ lệnh", s: "good" } } }] },
+    { p: 3, b: "out", reset: true, h: "Reporter chết khi đang chép dở một lô", t: "Dữ liệu và con trỏ cùng một giao dịch, nên lô đó coi như chưa từng có. Bật lại thì hỏi tiếp từ 50, **không sót, không đếm hai lần**.", flows: [
+      { f: "gw", to: "rp", m: "51 tới 60", c: "alt" }, { f: "rp", to: "pg", m: "cả lô", x: true, c: "bad", note: "Chết trước khi commit. Sàn vẫn khớp lệnh bình thường.", set: { rp: { s: "down", v: "đã chết" } } }, { f: "pg", to: "rp", m: "con trỏ: 50", c: "alt", note: "Reporter bật lại và đọc con trỏ.", set: { rp: { s: "", v: "đọc tiếp từ 50" } } },
+      { f: "rp", to: "gw", m: "sự kiện sau 50?", c: "alt" }, { f: "gw", to: "rp", m: "51 tới 60", c: "alt" }, { f: "rp", to: "pg", m: "cả lô kèm con trỏ", c: "ok", set: { pg: { rows: [["Con trỏ eseq", "60"], ["Sự kiện đã lưu", "60"]], hl: { 0: "ok", 1: "ok" } }, rp: { v: "đã chép tới 60" } } }] },
+
+    { p: 4, b: "end", h: "Điều cần giữ lại", t: "Tốc độ không tới từ nhiều máy cùng khớp, mà tới từ **một** người ghi không phải chờ ai." },
+  ],
+  book: {
+    nums: [["723 lên 9.677", "lệnh mỗi giây khi tăng từ 1 lên 64 luồng gửi, nhờ ghi nhóm"], ["0,2 ms", "một lần fsync trên máy thử"], ["200 ms", "máy chính chờ máy dự phòng xác nhận lâu nhất"], ["1,5 giây", "không thấy máy chính quá mức này thì nâng máy dự phòng"], ["±7%", "biên độ giá quanh giá tham chiếu"]],
+    ask: ["Khớp theo giá, cùng giá thì theo thời gian đặt.", "Không mất lệnh đã trả lời khách, kể cả khi máy sập.", "Máy chính chết thì có máy khác thay trong vài giây.", "Gửi lại không thành đặt hai lần.", "Bảng giá trực tiếp và lịch sử không làm chậm việc khớp."],
+    naive: [
+      ["Nhiều máy khớp chung một cơ sở dữ liệu", "Người tới trước rơi vào máy bận, người tới sau khớp mất", "Một bộ đánh số cho mọi lệnh"],
+      ["Đọc lệnh bán rồi ghi lại số còn", "Hai máy cùng bán 10 thành 20", "Một luồng ghi, không có hai lệnh chạy song song"],
+      ["Ghi đĩa cho từng lệnh", "Trần vài nghìn lệnh mỗi giây", "Gom nhóm, tối đa 512 lệnh một lần fsync"],
+      ["Chỉ giữ sổ lệnh trong RAM", "Sập là mất sổ và mất thứ tự", "Ghi nhật ký trước, khớp sau; có máy dự phòng"],
+      ["Cứ thấy máy chính im là lên thay", "Máy cũ sống lại, hai máy cùng tự nhận là chính", "Epoch: nhiệm kỳ cao hơn thắng"],
+    ],
+    flow: [
+      ["Một lệnh", ["Gateway kiểm mã, khối lượng, bước giá, biên độ, tốc độ, gán mã lệnh nếu thiếu", "Bộ đánh số gom lệnh đang chờ, gán `seq` và giờ", "Ghi cả nhóm vào nhật ký, một lần fsync", "Khớp từng lệnh theo `seq` trong RAM; ở đây mới xét đủ tiền, đủ cổ phiếu", "Chờ máy dự phòng xác nhận, tối đa 200 ms", "Trả kết quả qua gateway"]],
+      ["Khớp", ["Giữ tiền hoặc giữ cổ phiếu", "Lấy giá tốt nhất phía đối diện, trong giá đó lấy lệnh tới trước", "Khớp ở giá của lệnh nằm chờ, trả lại phần tiền giữ thừa", "Còn dư: GTC nằm lại sổ, IOC thì hủy"]],
+      ["Chuyển máy chính", ["Gateway không thấy máy chính quá 1,5 giây", "Nâng máy dự phòng có `seq` cao nhất, epoch tăng 1", "Gửi lại lệnh chưa có trả lời, cùng mã", "Máy cũ sống lại với epoch thấp hơn thì xóa nhật ký và chép lại"]],
+      ["Báo cáo", ["Reporter hỏi sự kiện sau con trỏ", "Ghi lô sự kiện và con trỏ trong một giao dịch", "Cộng dồn nến 1 phút"]],
+    ],
+    why: [
+      ["Một luồng ghi duy nhất", "Công bằng, không khóa, không tranh chấp", "Không thêm máy để nhanh hơn được; phải chia mã chứng khoán ra nhiều cụm"],
+      ["Ghi nhóm", "Thông lượng tăng hơn 13 lần trong lần đo", "Từng lệnh chờ lâu hơn"],
+      ["Nhật ký lưu lệnh đầu vào", "Gọn, máy dự phòng tự khớp lại được", "Máy khớp phải tất định tuyệt đối"],
+      ["Sao chép nửa đồng bộ", "Lệnh đã trả lời gần như chắc chắn có ở hai máy", "Trả lời chậm hơn; quá 200 ms vẫn trả lời nên không phải tuyệt đối"],
+      ["Kiểm tra rẻ ở gateway, xét tiền ở máy khớp", "Đường ghi không tốn chỗ cho lệnh rác", "Hai nơi cùng có luật"],
+      ["Báo cáo tách riêng", "PostgreSQL chậm hay chết không ảnh hưởng khớp lệnh", "Lịch sử trễ một chút"],
+    ],
+    fail: [
+      ["Máy chính sập", "Khoảng 1,8 giây sau máy dự phòng nhận lệnh; lệnh chưa có trả lời được gửi lại"],
+      ["Máy cũ sống lại", "Epoch thấp hơn nên bị hạ, xóa nhật ký và chép lại"],
+      ["Máy dự phòng mất kết nối quá 2 giây", "Máy chính thôi chờ và chạy một mình"],
+      ["Ghi dở một dòng nhật ký", "Sai CRC, cắt bỏ phần đuôi khi khởi động"],
+      ["Reporter chết", "Sàn vẫn chạy; bật lại đọc tiếp từ con trỏ"],
+      ["Mạng chia đôi, máy chính vẫn sống", "Có lúc hai máy cùng là chính; gateway chỉ gửi cho epoch cao, nhưng bản thật cần Raft hoặc khóa có fencing token"],
+    ],
+    terms: [["Sổ lệnh", "các lệnh đang chờ, xếp theo giá rồi theo thời gian"], ["Bộ đánh số", "nơi duy nhất quyết định lệnh nào trước, còn gọi là sequencer"], ["fsync", "chờ đĩa xác nhận đã ghi thật"], ["Ghi nhóm", "nhiều lệnh dùng chung một lần fsync"], ["Epoch", "số nhiệm kỳ của máy chính, cao hơn thì thắng"], ["Tất định", "cùng đầu vào luôn ra cùng kết quả"], ["IOC và GTC", "khớp được bao nhiêu thì khớp rồi hủy phần dư, và nằm chờ tới khi khớp hoặc hủy"], ["Dự phòng nóng", "máy thứ hai luôn chạy theo, lên thay được ngay"]],
+    remember: ["Công bằng cần **một** chỗ đánh số.", "Đánh số, ghi, rồi mới khớp.", "Gom nhóm biến giới hạn của đĩa thành chuyện nhỏ khi đông người.", "Lưu lệnh đầu vào thì máy khớp phải tất định: không đồng hồ, không ngẫu nhiên.", "Giá khớp là giá của lệnh nằm chờ.", "Chuyển máy chính cần ba thứ: nhật ký đã chép, epoch, và mã lệnh để gửi lại.", "Đừng để người xem đứng trên đường của người đặt lệnh."],
+    qa: [
+      ["Vì sao chỉ được một bộ đánh số cho mỗi mã?", "Hai bộ đánh số sinh ra hai dãy thứ tự, và không có cách nào nói lệnh nào trước giữa hai dãy. Muốn chia tải thì chia theo mã, mỗi mã vẫn chỉ có một bộ."],
+      ["Vì sao giờ của lệnh do bộ đánh số gán và ghi vào nhật ký?", "Nếu máy dự phòng tự đọc đồng hồ khi chạy lại thì mỗi máy ra một giờ khác nhau, trạng thái không còn giống nhau."],
+      ["Máy chính sập, 3 lệnh đã ghi mà chưa chép thì khách thấy gì?", "Khách chưa nhận được trả lời, gateway gửi lại và máy mới khớp chúng như lệnh mới. Nếu khách đã nhận trả lời vì quá 200 ms chờ thì lệnh đó mất thật; tăng `REPL_WAIT_MS` làm khả năng này nhỏ đi nhưng trả lời chậm hơn."],
+      ["Vì sao máy cũ không gửi phần thừa sang máy mới?", "Phần đó chưa được xác nhận, và các lệnh ấy có thể đã được gửi lại rồi khớp ở `seq` khác. Gửi sang sẽ thành khớp hai lần và phá thứ tự."],
+      ["Chuyển việc xét đủ tiền ra gateway được không?", "Không an toàn. Số dư đổi sau mỗi lệnh khớp, gateway chỉ thấy số cũ, nên hai lệnh liền nhau có thể cùng được cho qua."],
+      ["Ghi con trỏ của reporter ở giao dịch riêng thì sao?", "Chết ở giữa hai giao dịch: dữ liệu đã vào mà con trỏ chưa tăng, bật lại sẽ chép lô đó lần nữa và nến bị cộng hai lần."],
+    ],
+  },
+  };
+})();
+/* The player. SCENE (tools/book/scenes/*.js) is plain data: boards say where things stand, steps say what
+   changes and which messages travel. State is cumulative while consecutive steps stay on one board. */
+{
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+const md = (s) => esc(s).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
+const PARTS = [["Bài toán", "ink"], ["Cách nghĩ thông thường", "bad"], ["Thiết kế", "go"], ["Khi có sự cố", "warn"], ["Cần nhớ", "ok"]];
+const ICON = {
+  client: ["ink", "M4 5h16v11H4zM2 19h20"], phone: ["ink", "M7 2h10v20H7zM11 18.5h2"], user: ["ink", "M12 4a4 4 0 1 1 0 8 4 4 0 0 1 0-8zM4 21c0-5 4-6.500 8-6.500s8 1.500 8 6.500"],
+  lb: ["run", "M12 6v4M12 10L5 16M12 10l7 6M12 10v6M10 2h4v4h-4zM3 16h4v5H3zM10 16h4v5h-4zM17 16h4v5h-4z"], api: ["run", "M4 4h16v7H4zM4 13h16v7H4zM8 7.500h.01M8 16.500h.01M12 7.500h5M12 16.500h5"],
+  worker: ["run", "M12 8a4 4 0 1 1 0 8 4 4 0 0 1 0-8zM12 2v4M12 18v4M2 12h4M18 12h4M5 5l3 3M16 16l3 3M19 5l-3 3M8 16l-3 3"], search: ["run", "M10 4a6 6 0 1 1 0 12 6 6 0 0 1 0-12zM15 15l6 6"],
+  lock: ["run", "M6 11h12v9H6zM8 11V8a4 4 0 0 1 8 0v3"], clock: ["run", "M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18zM12 7v5l3 3"], chart: ["run", "M4 20V10M10 20V4M16 20v-8M3 20h18"],
+  db: ["data", "M4 6c0-4 16-4 16 0v12c0 4-16 4-16 0zM4 6c0 4 16 4 16 0M4 12c0 4 16 4 16 0"], cache: ["data", "M13 2L5 14h6l-1 8 8-12h-6z"], store: ["data", "M4 6h16l-2 14H6zM4 6c0-3 16-3 16 0"], file: ["data", "M6 3h8l4 4v14H6zM14 3v4h4"],
+  queue: ["queue", "M3 7h18v10H3zM9 7v10M15 7v10"], bell: ["queue", "M6 17V11a6 6 0 0 1 12 0v6zM4 17h16M10 20h4"], mail: ["queue", "M3 6h18v12H3zM3 6l9 7 9-7"],
+  cdn: ["out", "M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18zM3 12h18M12 3c5 5 5 13 0 18M12 3c-5 5-5 13 0 18"], ext: ["out", "M7 18h10a4 4 0 0 0 1-8 6 6 0 0 0-11-1 4.500 4.500 0 0 0 0 9z"], pin: ["out", "M12 21s7-7 7-12a7 7 0 0 0-14 0c0 5 7 12 7 12zM12 7a2 2 0 1 1 0 4 2 2 0 0 1 0-4z"], money: ["out", "M3 6h18v12H3zM12 9a3 3 0 1 1 0 6 3 3 0 0 1 0-6zM6 9v.01M18 15v.01"],
+};
+const icon = (k) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICON[k][1]}"/></svg>`;
+const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+/* ---- widgets: state object -> HTML ---- */
+const tone = (c) => c ? `t-${c}` : "";
+const head = (s) => s.title ? `<h4>${md(s.title)}</h4>` : "";
+const pair = (x) => Array.isArray(x) ? x : [x, x === "" ? "off" : "go"];
+const W = {
+  node: (s) => `<div class="node k-${ICON[s.k][0]} ${s.s ? "s-" + s.s : ""}">${icon(s.k)}<b>${esc(s.n)}</b>${s.sub ? `<small>${esc(s.sub)}</small>` : ""}${s.v ? `<span class="v">${esc(s.v)}</span>` : ""}${s.load !== undefined ? `<div class="load"><i style="width:${Math.min(100, s.load)}%"></i></div>` : ""}</div>`,
+  table: (s) => `<div class="box">${head(s)}<table>${s.cols ? `<tr>${s.cols.map((c) => `<th>${esc(c)}</th>`).join("")}</tr>` : ""}${s.rows.map((r, i) => `<tr class="${tone((s.hl || {})[i])}">${r.map((c) => `<td>${esc(String(c).length < 6 ? String(c).replace(/ /g, "\u00a0") : c)}</td>`).join("")}</tr>`).join("").replace(/ class=""/g, "")}</table></div>`,
+  bars: (s) => `<div class="box">${head(s)}${s.rows.map(([l, v, t, c]) => `<div class="bar ${tone(c || "go")}"><span>${esc(l)}</span><em>${esc(t)}</em><i style="--w:${Math.max(1, Math.min(100, v))}%"></i></div>`).join("")}</div>`,
+  cells: (s) => `<div class="box">${head(s)}${s.rows.map((r) => `<div class="cells">${r.l ? `<span>${esc(r.l)}</span>` : ""}${r.c.map(pair).map(([t, c]) => `<b class="${tone(c)}">${esc(t)}</b>`).join("")}</div>`).join("")}</div>`,
+  code: (s) => `<div class="box">${head(s)}<pre>${esc(s.t)}</pre></div>`,
+  note: (s) => `<div class="note ${tone(s.c || "go")}"><div>${md(s.t)}</div></div>`,
+  time: (s) => {
+    const at = (x) => (x - s.from) / (s.to - s.from) * 100, lanes = s.lanes || [""];
+    return `<div class="box">${head(s)}<div class="time">${lanes.map((l, i) => `<div class="lane ${l ? "named" : ""}">${l ? `<small>${esc(l)}</small>` : ""}${(s.spans || []).filter((x) => (x.lane || 0) === i).map((x) => `<div class="sp ${tone(x.c || "go")}" style="left:${at(x.a)}%;width:${at(x.b) - at(x.a)}%">${esc(x.t)}</div>`).join("")}${(s.marks || []).filter((x) => (x.lane || 0) === i).map((x) => `<div class="mk ${tone(x.c || "go")}" style="left:${at(x.at)}%">${esc(x.t)}</div>`).join("")}</div>`).join("")}<div class="ax">${(s.ticks || [s.from, s.to]).map((x) => `<span>${esc(x)}</span>`).join("")}</div></div></div>`;
+  },
+  ring: (s) => {
+    const p = (a, r) => [150 + r * Math.sin(a * Math.PI / 180), 125 - r * Math.cos(a * Math.PI / 180)];
+    const arc = ({ a, b, c }) => { const [x, y] = p(a, 88), [u, v] = p(b, 88); return `<path class="${tone(c || "go")}" d="M${x} ${y}A88 88 0 ${(b - a + 360) % 360 > 180 ? 1 : 0} 1 ${u} ${v}" fill="none" stroke="var(--c)" stroke-width="9" opacity=".45"/>`; };
+    return `<div class="box">${head(s)}<svg class="ring" viewBox="0 0 300 250"><circle cx="150" cy="125" r="88" fill="none" stroke="var(--line)" stroke-width="3"/>${(s.arcs || []).map(arc).join("")}${(s.nodes || []).map((n) => { const [x, y] = p(n.a, 88), [u, v] = p(n.a, 113); return `<g class="${tone(n.c || "go")}"><circle style="cx:${x}px;cy:${y}px" r="11" fill="var(--c)"/><text x="${u + 12 * Math.sin(n.a * Math.PI / 180)}" y="${v}" font-size="14">${esc(n.t)}</text></g>`; }).join("")}${(s.keys || []).map((k) => { const [x, y] = p(k.a, 88), [u, v] = p(k.a, 64); return `<g class="${tone(k.c || "ink")}"><rect x="${x - 5}" y="${y - 5}" width="10" height="10" fill="var(--c)" stroke="var(--bg)"/><text x="${u}" y="${v}" font-size="13">${esc(k.t)}</text></g>`; }).join("")}</svg></div>`;
+  },
+  map: (s) => {
+    const n = s.n || 0, g = [...Array(Math.max(0, n - 1))].map((_, i) => (i + 1) * 100 / n);
+    return `<div class="box">${head(s)}<svg class="map" viewBox="-1 -1 102 102">${(s.hl || []).map(([c, r, t]) => `<rect class="${tone(t || "go")}" x="${c * 100 / n}" y="${r * 100 / n}" width="${100 / n}" height="${100 / n}" fill="var(--c)" opacity=".22"/>`).join("")}<rect x="0" y="0" width="100" height="100" fill="none" stroke="var(--ink)" stroke-width=".7"/>${g.map((x) => `<path d="M${x} 0V100M0 ${x}H100" stroke="var(--line)" stroke-width=".4"/>`).join("")}${(s.rects || []).map(([x, y, w, h, c, t]) => `<g class="${tone(c || "off")}"><rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${c && c !== "off" ? "color-mix(in srgb, var(--c) 18%, transparent)" : "none"}" stroke="var(--c)" stroke-width=".6"/>${t ? `<text x="${x + w / 2}" y="${y + h / 2}" font-size="5">${esc(t)}</text>` : ""}</g>`).join("")}${(s.lines || []).map((l) => `<path class="${tone(l.c || "go")}" d="M${l.p.map((q) => q.join(" ")).join("L")}" fill="none" stroke="var(--c)" stroke-width="${l.w || 1.3}" stroke-linejoin="round" ${l.dash ? 'stroke-dasharray="3 2"' : ""}/>`).join("")}${(s.circles || []).map((c) => `<circle class="${tone(c.c || "go")}" style="cx:${c.x}px;cy:${c.y}px" r="${c.r}" fill="var(--c)" fill-opacity=".1" stroke="var(--c)" stroke-width=".7"/>`).join("")}${(s.pts || []).map((q) => `<g class="${tone(q.c || "ink")}"><circle style="cx:${q.x}px;cy:${q.y}px" r="${q.r || 2}" fill="var(--c)"/>${q.t ? `<text x="${Math.min(92, Math.max(8, q.x))}" y="${q.y < 8 ? q.y + 6 : q.y - 5}" font-size="5">${esc(q.t)}</text>` : ""}</g>`).join("")}</svg></div>`;
+  },
+  tree: (s) => {
+    const kids = (id) => s.nodes.filter((n) => (n.p ?? null) === id), pos = {}, wide = (n) => Math.max(26, String(n.t).length * 7.4 + 14);
+    let x = 0, deep = 0;
+    const walk = (n, d) => { deep = Math.max(deep, d); const k = kids(n.id); if (!k.length) { pos[n.id] = [x + wide(n) / 2, d]; x += wide(n) + 10; } else { const from = x; k.forEach((c) => walk(c, d + 1)); const mid = (pos[k[0].id][0] + pos[k[k.length - 1].id][0]) / 2; pos[n.id] = [Math.max(mid, from + wide(n) / 2), d]; x = Math.max(x, pos[n.id][0] + wide(n) / 2 + 10); } };
+    kids(null).forEach((n) => walk(n, 0));
+    const y = (d) => 16 + d * 48, w = Math.max(200, x);
+    return `<div class="box">${head(s)}<svg class="tree" viewBox="0 0 ${w} ${y(deep) + 16}" style="max-width:${w * 1.15}px">${s.nodes.filter((n) => n.p !== undefined && n.p !== null).map((n) => `<path class="${tone(n.c || "off")}" d="M${pos[n.p][0]} ${y(pos[n.p][1]) + 13}L${pos[n.id][0]} ${y(pos[n.id][1]) - 13}" stroke="var(--c)" stroke-width="${n.c && n.c !== "off" ? 2.5 : 1.3}"/>`).join("")}${s.nodes.map((n) => { const [a, d] = pos[n.id], v = wide(n); return `<g class="${tone(n.c || "off")}"><rect x="${a - v / 2}" y="${y(d) - 13}" width="${v}" height="26" rx="7" fill="${n.c && n.c !== "off" ? "color-mix(in srgb, var(--c) 20%, var(--bg))" : "var(--bg)"}" stroke="var(--c)" stroke-width="1.6"/><text x="${a}" y="${y(d)}" font-size="13">${esc(n.t)}</text></g>`; }).join("")}</svg></div>`;
+  },
+  line: (s) => {
+    const px = (i, n) => 4 + i * 192 / (n - 1), py = (v) => 92 - v / s.max * 84;
+    return `<div class="box">${head(s)}<svg viewBox="0 0 200 100"><path d="M4 6V92H198" fill="none" stroke="var(--ink)" stroke-width="1"/>${s.mark ? `<path class="t-bad" d="M4 ${py(s.mark.y)}H198" stroke="var(--c)" stroke-dasharray="4 3"/><text x="196" y="${py(s.mark.y) - 6}" font-size="7.5" style="text-anchor:end">${esc(s.mark.t)}</text>` : ""}${s.series.map((l) => `<path class="${tone(l.c || "go")}" d="M${l.pts.map((v, i) => `${px(i, l.pts.length)} ${py(v)}`).join("L")}" fill="none" stroke="var(--c)" stroke-width="2.2" stroke-linejoin="round"/>`).join("")}</svg><div class="cells">${s.series.filter((l) => l.t).map((l) => `<b class="${tone(l.c || "go")}">${esc(l.t)}</b>`).join("")}</div></div>`;
+  },
+};
+const draw = (s) => W[s.w || "node"](s);
+
+/* Replace only what differs, so that widths and positions can glide. */
+function morph(a, b) {
+  if (a.nodeType !== b.nodeType || a.nodeName !== b.nodeName) return a.replaceWith(b.cloneNode(true));
+  if (a.nodeType === 3) { if (a.data !== b.data) a.data = b.data; return; }
+  for (const { name } of [...a.attributes]) if (!b.hasAttribute(name)) a.removeAttribute(name);
+  for (const { name, value } of [...b.attributes]) if (a.getAttribute(name) !== value) a.setAttribute(name, value);
+  const x = [...a.childNodes], y = [...b.childNodes];
+  y.forEach((n, i) => x[i] ? morph(x[i], n) : a.append(n.cloneNode(true)));
+  x.slice(y.length).forEach((n) => n.remove());
+}
+
+/* ---- state of every step: before (when it opens) and after (all its messages delivered) ---- */
+const steps = SCENE.steps, frames = [];
+const patch = (state, set) => { const out = { ...state }; for (const [id, p] of Object.entries(set || {})) out[id] = { ...out[id], ...p }; return out; };
+steps.forEach((s, i) => {
+  const base = i && steps[i - 1].b === s.b && !s.reset ? frames[i - 1].after : SCENE.boards[s.b].items;
+  const before = patch(base, s.set);
+  let after = before;
+  for (const f of s.flows || []) after = patch(after, f.set);
+  frames.push({ before, after });
+});
+
+const standalone = document.body.classList.contains("solo");
+let at = 0, playing = false, frozen = false, board = null, els = {}, clock = 0, last = 0, live = null, handle = 0;
+const speed = () => Number($("speed").value);
+
+/* ---- layout: a grid as written on wide stages; on narrow ones each column becomes a row ---- */
+function place(name) {
+  const b = SCENE.boards[name], grid = $("grid"), narrow = $("stage").clientWidth < 620;
+  grid.innerHTML = "";
+  els = {};
+  grid.style.gridTemplateColumns = `repeat(${narrow ? 12 : b.cols}, minmax(0, 1fr))`;
+  grid.style.gap = narrow ? "38px 10px" : b.cols > 5 ? "34px 40px" : "";
+  const all = Object.entries(b.items);
+  for (const [id, s] of all) {
+    const e = document.createElement("div");
+    e.className = "it";
+    e.innerHTML = draw(s);
+    if (!narrow) { const [c, r, cs = 1, rs = 1] = s.at; e.style.gridArea = `${r} / ${c} / span ${rs} / span ${cs}`; }
+    els[id] = e;
+    grid.append(e);
+  }
+  if (!narrow) return;
+  let row = 1;
+  for (let c = 1; c <= b.cols; c++) {
+    const here = all.filter(([, s]) => s.at[0] === c).sort((x, y) => x[1].at[1] - y[1].at[1]);
+    const nodes = here.filter(([, s]) => !s.w);
+    // Neighbours that talk to each other need room for the line: two stand apart, three stand in a column.
+    const ids = nodes.map(([id]) => id), talk = steps.some((s) => s.b === name && (s.flows || []).some((f) => f.f !== f.to && ids.includes(f.f) && ids.includes(f.to)));
+    const per = talk && nodes.length > 2 ? 1 : 3;
+    for (let i = 0; i < nodes.length; i += per) {
+      const few = nodes.slice(i, i + per), span = few.length === 1 ? 6 : talk ? 5 : 12 / few.length;
+      few.forEach(([id], k) => { els[id].style.gridArea = `${row} / ${few.length === 1 ? 4 : talk ? 1 + k * 7 : 1 + k * span} / span 1 / span ${span}`; });
+      row++;
+    }
+    for (const [id] of here.filter(([, s]) => s.w)) els[id].style.gridArea = `${row++} / 1 / span 1 / span 12`;
+  }
+}
+function fill(state) {
+  for (const [id, e] of Object.entries(els)) {
+    const s = state[id], html = draw(s);
+    if (e.dataset.html !== html) { e.dataset.html = html; const t = document.createElement("template"); t.innerHTML = html; morph(e.firstElementChild, t.content.firstElementChild); }
+    e.classList.toggle("gone", !!s.hide);
+  }
+}
+/* Give everything the height of its tallest state, so that nothing jumps between steps. */
+function measure() {
+  const say = $("say"), flow = $("flow");
+  say.style.minHeight = flow.style.minHeight = $("stage").style.minHeight = "";
+  let hs = 0, hf = 0, hg = 0;
+  const need = {};
+  for (const [name] of Object.entries(SCENE.boards)) {
+    place(name);
+    const high = {};
+    steps.forEach((s, i) => {
+      if (s.b !== name) return;
+      for (const st of [frames[i].before, frames[i].after]) { fill(st); for (const id in els) high[id] = Math.max(high[id] || 0, els[id].firstElementChild.offsetHeight); }
+    });
+    need[name] = high;
+    for (const id in els) els[id].style.minHeight = high[id] + "px";
+    hg = Math.max(hg, $("grid").scrollHeight);
+  }
+  steps.forEach((s, i) => { words(i); hs = Math.max(hs, say.offsetHeight); hf = Math.max(hf, flow.offsetHeight); });
+  say.style.minHeight = hs + "px";
+  flow.style.minHeight = hf + "px";
+  if ($("stage").clientWidth >= 620) $("stage").style.minHeight = Math.min(430, hg + 52) + "px";
+  measure.need = need;
+  board = null;
+}
+
+/* ---- wires ---- */
+const box = (id) => { const g = $("stage").getBoundingClientRect(), r = els[id].firstElementChild.getBoundingClientRect(); return { x: r.left - g.left, y: r.top - g.top, w: r.width, h: r.height }; };
+const mid = (r) => [r.x + r.w / 2, r.y + r.h / 2];
+function clip(r, [tx, ty], gap, [ox, oy]) {
+  const [mx, my] = mid(r), cx = mx + ox, cy = my + oy, dx = tx - cx, dy = ty - cy;
+  const kx = dx ? ((dx > 0 ? r.x + r.w : r.x) - cx) / dx : Infinity, ky = dy ? ((dy > 0 ? r.y + r.h : r.y) - cy) / dy : Infinity;
+  const k = Math.min(kx, ky), len = Math.hypot(dx, dy) || 1;
+  return [cx + dx * k + dx / len * gap, cy + dy * k + dy / len * gap];
+}
+function route(from, to, off, state) {
+  const a = box(from), b = box(to), [ax, ay] = mid(a), [bx, by] = mid(b), len = Math.hypot(bx - ax, by - ay) || 1;
+  if (from === to) return { d: `M${a.x + 14} ${a.y - 2}Q${ax} ${a.y - 26} ${a.x + a.w - 14} ${a.y - 2}`, self: true };
+  const nx = -(by - ay) / len, ny = (bx - ax) / len, S = $("stage");
+  const others = Object.keys(els).filter((id) => id !== from && id !== to && !state[id].hide).map(box);
+  // Bend around the middle of the gap, not of the centres: a wide panel would otherwise swallow the bend.
+  const u = clip(a, [bx, by], 0, [0, 0]), v = clip(b, [ax, ay], 0, [0, 0]), hx = (u[0] + v[0]) / 2, hy = (u[1] + v[1]) / 2;
+  let best = null;
+  for (const bend of [0, 45, -45, 90, -90, 140, -140, 200, -200]) {
+    const c = [hx + nx * (off + bend * 2), hy + ny * (off + bend * 2)], sh = [nx * off, ny * off];
+    const p = clip(a, c, 3, sh), q = clip(b, c, 7, sh);
+    let cost = Math.abs(bend) / 60;
+    for (let i = 1; i < 20; i++) {
+      const t = i / 20, x = (1 - t) ** 2 * p[0] + 2 * t * (1 - t) * c[0] + t * t * q[0], y = (1 - t) ** 2 * p[1] + 2 * t * (1 - t) * c[1] + t * t * q[1];
+      if (others.some((r) => x > r.x - 5 && x < r.x + r.w + 5 && y > r.y - 5 && y < r.y + r.h + 5)) cost += 3;
+      if (x < 4 || y < 4 || x > S.clientWidth - 4 || y > S.clientHeight - 4) cost += 4;
+    }
+    if (!best || cost < best.cost) best = { cost, d: `M${p}Q${c} ${q}`, c, q };
+  }
+  const g = Math.atan2(best.q[1] - best.c[1], best.q[0] - best.c[0]), w = (s) => `${best.q[0] - Math.cos(g + s) * 11} ${best.q[1] - Math.sin(g + s) * 11}`;
+  best.head = `M${w(.5)}L${best.q}L${w(-.5)}`;
+  return best;
+}
+
+function words(i) {
+  const s = steps[i], name = (id) => (!frames[i].after[id].w && frames[i].after[id].n) || frames[i].after[id].title || SCENE.boards[s.b].items[id].label || id;
+  $("say").children[0].textContent = s.h;
+  $("say").children[1].innerHTML = md(s.t);
+  $("flow").innerHTML = (s.flows || []).map((f, k) => `<li data-n="${k + 1}" class="t-${f.c || "go"}"><b>${esc(name(f.f))}${f.f === f.to ? "" : ` → ${esc(name(f.to))}`}${f.m ? `: ${esc(f.m)}` : ""}</b>${md(f.note || "")}</li>`).join("") || `<li class="none">Bước này không có dữ liệu di chuyển.</li>`;
+}
+
+/* ---- one step ---- */
+const DUR = 1250, GAP = 260;
+function open(i) {
+  const s = steps[i], f = frames[i];
+  const fresh = board !== s.b;
+  if (fresh) { place(s.b); for (const id in els) els[id].style.minHeight = measure.need[s.b][id] + "px"; board = s.b; }
+  fill(f.before);
+  words(i);
+  const used = new Set((s.flows || []).flatMap((x) => [x.f, x.to, ...Object.keys(x.set || {})]).concat(Object.keys(s.set || {}), s.keep || []));
+  for (const id in els) els[id].classList.toggle("dim", !!(s.flows || []).length && !used.has(id));
+  const active = new Set((s.flows || []).flatMap((x) => [x.f, x.to]));
+  document.querySelectorAll(".comps dl > div").forEach((e, k) => e.classList.toggle("on", SCENE.comps[k].on.some((id) => active.has(id))));
+  live = { i, flows: [], end: 0 };
+  let t = 200, start = 0;
+  (s.flows || []).forEach((x, k) => { if (!(x.w && k)) start = t; live.flows.push({ ...x, start, stop: start + DUR + (x.n > 1 ? 350 : 0), state: 0 }); t = Math.max(t, live.flows[k].stop + GAP); });
+  live.end = t;
+  wire();
+  clock = calm ? live.end + 1 : 0;
+  $("stage").setAttribute("aria-label", `${s.h}. ${s.t} ` + (s.flows || []).map((x, k) => `${k + 1}. ${$("flow").children[k].textContent}`).join(" "));
+  tick(performance.now(), true);
+}
+function wire() {
+  const svg = document.querySelector(".wires"), over = $("over"), state = frames[live.i].after;
+  svg.innerHTML = over.innerHTML = "";
+  const groups = {};
+  live.flows.forEach((x) => { (groups[[x.f, x.to].sort().join("|")] ||= []).push(x); });
+  live.flows.forEach((x, k) => {
+    const g = groups[[x.f, x.to].sort().join("|")], j = g.indexOf(x), off = (j - (g.length - 1) / 2) * 25 * (x.f < x.to ? 1 : -1);
+    const r = route(x.f, x.to, off, state), e = document.createElementNS("http://www.w3.org/2000/svg", "g");
+    e.innerHTML = `<path d="${r.d}"/><path class="head" d="${r.head || ""}"/>`;
+    e.setAttribute("class", `t-${x.c || "go"}${x.x ? " cut" : ""}`);
+    svg.append(e);
+    x.g = e; x.path = e.firstChild; x.len = x.path.getTotalLength(); x.state = 0;
+    const m = x.path.getPointAtLength(x.len * (r.self ? .9 : g.length > 1 && !x.x ? .36 + .28 * (j / (g.length - 1)) : .5));
+    x.num = Object.assign(document.createElement("div"), { className: `num t-${x.c || "go"}`, textContent: k + 1 });
+    x.num.style.transform = `translate(${m.x - 11}px, ${m.y - 11}px)`;
+    x.num.style.visibility = "hidden";
+    over.append(x.num);
+    x.pk = [...Array(Math.min(9, x.n || 1))].map((_, q) => { const p = document.createElement("span"); p.className = `pk t-${x.c || "go"}${q || !x.m ? " dot" : ""}`; if (!q && x.m) p.textContent = x.m; p.style.visibility = "hidden"; over.append(p); return p; });
+  });
+}
+const ease = (t) => t < .5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2;
+function move() {
+  const s = $("stage"), W = s.clientWidth;
+  let changed = false;
+  live.flows.forEach((x, k) => {
+    const li = $("flow").children[k];
+    if (clock >= x.start && !x.state) { x.state = 1; x.g.classList.add("run"); }
+    const running = clock >= x.start && clock < x.stop;
+    li.className = `t-${x.c || "go"} ${running ? "on" : clock >= x.stop ? "done" : ""}`;
+    x.pk.forEach((p, q) => {
+      const t = (clock - x.start - q * 90) / DUR, stopAt = x.x ? .55 : 1;
+      const on = x.x ? t > 0 && clock < live.end - GAP + 400 && !(clock >= live.end) : t > 0 && t < 1;
+      p.style.visibility = on || (x.x && t > 0 && !q) ? "visible" : "hidden";
+      if (p.style.visibility === "hidden") return;
+      const e = Math.min(ease(Math.min(1, t)), stopAt), pt = x.path.getPointAtLength(x.len * e);
+      if (x.x && e >= stopAt && !q) { p.classList.add("x"); p.classList.remove("dot"); if (!p.dataset.x) { p.dataset.x = 1; p.textContent = `✕ ${x.m || ""}`; } }
+      const w = p.offsetWidth, h = p.offsetHeight;
+      p.style.transform = `translate(${Math.max(4, Math.min(W - w - 4, pt.x - w / 2))}px, ${pt.y - h / 2}px)`;
+    });
+    if (clock >= x.stop && x.state < 2) {
+      x.state = 2; changed = true;
+      if (!x.x) x.num.style.visibility = "visible";
+      if (!x.x && clock < x.stop + 200) { const e = els[x.to]; e.classList.remove("hit"); void e.offsetWidth; e.classList.add("hit"); }
+    }
+  });
+  if (changed) { let st = frames[live.i].before; live.flows.forEach((x) => { if (x.state === 2) st = patch(st, x.set); }); fill(st); }
+}
+function wait() {
+  const s = steps[at], n = (s.h + s.t).length * 42 + (s.flows || []).reduce((a, f) => a + (f.note || "").length * 18, 0);
+  return Math.max(live.end + 900, 1300 + n);
+}
+function tick(now, once) {
+  cancelAnimationFrame(handle);
+  const dt = Math.min(60, now - last);
+  last = now;
+  if (!frozen && !once) clock += dt * speed();
+  move();
+  if (playing && clock >= wait()) { if (at < steps.length - 1) return show(at + 1); playing = false; button(); }
+  if (!frozen && (playing || clock < live.end + 500)) handle = requestAnimationFrame((t) => tick(t));
+}
+const GO = { play: ["Phát", "M7 4v16l13-8z"], pause: ["Tạm dừng", "M6 4h4v16H6zM14 4h4v16h-4z"] };
+function button() { const [l, d] = GO[playing ? "pause" : "play"]; $("go").innerHTML = `<svg viewBox="0 0 24 24"><path d="${d}"/></svg>`; $("go").setAttribute("aria-label", l); $("say").setAttribute("aria-live", playing ? "off" : "polite"); }
+function show(i) {
+  at = Math.max(0, Math.min(steps.length - 1, i));
+  frozen = false;
+  open(at);
+  const s = steps[at];
+  [...$("parts").children].forEach((b, k) => { if (k === s.p) { b.setAttribute("aria-current", "step"); const n = $("parts"); if (b.offsetLeft < n.scrollLeft || b.offsetLeft + b.offsetWidth > n.scrollLeft + n.clientWidth) n.scrollLeft = b.offsetLeft - 20; } else b.removeAttribute("aria-current"); });
+  $("seek").value = at;
+  $("seek").setAttribute("aria-valuetext", `Bước ${at + 1}: ${s.h}`);
+  $("count").textContent = `${at + 1}/${steps.length}`;
+  button();
+  last = performance.now();
+  handle = requestAnimationFrame((t) => tick(t));
+}
+const step = (d) => { playing = false; show(at + d); };
+function toggle() {
+  if (playing) { playing = false; frozen = true; return button(); }
+  playing = true;
+  if (at === steps.length - 1 && clock >= live.end) return show(0);
+  frozen = false; button(); last = performance.now(); tick(last);
+}
+
+$("parts").innerHTML = PARTS.map(([p, c]) => `<button style="--pc:var(--${c})">${p}</button>`).join("");
+[...$("parts").children].forEach((b, k) => { b.onclick = () => { playing = false; show(steps.findIndex((s) => s.p === k)); }; });
+document.querySelector(".comps dl").innerHTML = SCENE.comps.map((c) => `<div class="k-${ICON[c.k][0]}">${icon(c.k)}<dt>${esc(c.n)}</dt><dd>${md(c.role)}</dd><dd>${md(c.miss)}</dd></div>`).join("");
+$("seek").max = steps.length - 1;
+$("go").onclick = toggle;
+$("first").onclick = () => { playing = false; show(0); };
+$("prev").onclick = () => step(-1);
+$("next").onclick = () => step(1);
+$("redo").onclick = () => step(0);
+$("seek").oninput = () => { playing = false; show(Number($("seek").value)); };
+document.addEventListener("keydown", (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey || e.target.matches("select, input") || !(standalone || e.target.closest("#player"))) return;
+  if (e.key === "ArrowRight") step(1);
+  else if (e.key === "ArrowLeft") step(-1);
+  else if (e.key === " " && !e.target.matches("button, a, summary")) { e.preventDefault(); toggle(); }
+});
+playing = standalone && !calm;
+measure();
+show(0);
+let wide = $("stage").clientWidth;
+const again = () => { measure(); const c = clock; show(at); if (c > live.end) clock = live.end + 1; };
+const sized = new ResizeObserver(() => { if ($("stage").clientWidth !== wide) { wide = $("stage").clientWidth; again(); } });
+sized.observe($("stage"));
+document.fonts?.ready.then(again);
+window.player = { show(i) { playing = false; show(i); }, finish() { clock = live.end + 1; tick(performance.now(), true); }, get steps() { return steps; } };
+}
+</script>
+</body>
+</html>

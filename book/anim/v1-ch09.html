@@ -1,0 +1,634 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Web crawler: hoạt hình</title>
+<meta name="claude:search" content="Step-by-step animation in Vietnamese of a polite distributed web crawler: a URL frontier with one queue per host, crawl delays, a Bloom filter for seen URLs and content deduplication. Shows how a naive queue hammers one site, how traps are capped and how a dead crawler's host is taken over.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;600;700;800&display=swap">
+<style>
+/* Shared by the animation pages and the book: tokens first, then the player. */
+:root { color-scheme: light dark; --bg: light-dark(#ffffff, #0e1116); --ink: light-dark(#0c0f14, #eef1f6); --soft: light-dark(#4d5562, #a7afbd); --line: light-dark(#c9ced6, #3a424f); --pane: light-dark(#f1f3f6, #181d25); --go: light-dark(#0a5cff, #6ea2ff); --ok: light-dark(#00794a, #3ecf8e); --bad: light-dark(#d81e17, #ff7a72); --warn: light-dark(#9a5b00, #ffb938); --alt: light-dark(#7430d9, #bd93ff); --c: var(--go); }
+:root[data-theme=light] { color-scheme: light; }
+:root[data-theme=dark] { color-scheme: dark; }
+* { box-sizing: border-box; min-width: 0; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.55 "Be Vietnam Pro", system-ui, "Segoe UI", sans-serif; overflow-x: clip; }
+button, select, input { font: inherit; color: inherit; }
+button { cursor: pointer; }
+a { color: var(--go); }
+:focus-visible { outline: 3px solid var(--go); outline-offset: 2px; }
+code { font: .9em ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace; background: var(--pane); padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
+.wrap { max-width: 1240px; margin: 0 auto; padding: 0 clamp(16px, 3vw, 32px); }
+.t-go { --c: var(--go); } .t-ok { --c: var(--ok); } .t-bad { --c: var(--bad); } .t-warn { --c: var(--warn); } .t-alt { --c: var(--alt); } .t-off { --c: var(--line); } .t-ink { --c: var(--ink); }
+
+.top { padding-block: 14px 8px; }
+.top a { display: inline-block; padding: 8px 0; margin-right: 20px; font-size: 15px; }
+.top h1 { font-size: clamp(26px, 4vw, 42px); line-height: 1.1; font-weight: 800; margin: 2px 0 0; letter-spacing: -.02em; text-wrap: balance; }
+
+#parts { display: flex; overflow-x: auto; border-bottom: 1px solid var(--line); }
+#parts button { flex: 1 0 auto; min-height: 44px; padding: 6px 12px; background: none; border: 0; border-bottom: 4px solid transparent; color: var(--soft); white-space: nowrap; }
+#parts button[aria-current] { color: var(--ink); font-weight: 600; border-color: var(--pc, var(--go)); }
+#parts button:focus-visible { outline-offset: -4px; }
+#say { padding: 16px 0 10px; }
+#say h2 { font-size: clamp(19px, 2.2vw, 24px); line-height: 1.25; font-weight: 700; margin: 0 0 4px; text-wrap: balance; }
+#say p { margin: 0; max-width: 84ch; }
+
+.show { display: grid; grid-template-columns: minmax(0, 1fr) 290px; gap: 20px; align-items: stretch; }
+#stage { position: relative; background: var(--pane); border-radius: 14px; padding: 26px 22px; }
+#grid { display: grid; gap: 34px 58px; align-items: center; align-content: center; height: 100%; position: relative; z-index: 1; }
+#stage svg.wires { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.wires path { fill: none; stroke: var(--line); stroke-width: 1.5; stroke-dasharray: 4 5; }
+.wires .run path { stroke: var(--c); stroke-width: 3; stroke-dasharray: none; }
+.wires .run.cut path:first-child { stroke-dasharray: 7 6; }
+.wires path.head { display: none; }
+.wires .run path.head { display: block; stroke-linejoin: round; stroke-linecap: round; }
+#over { position: absolute; inset: 0; pointer-events: none; z-index: 2; overflow: clip; border-radius: 14px; }
+.pk { position: absolute; left: 0; top: 0; display: block; background: var(--c); color: var(--bg); font-size: 13px; line-height: 1.25; font-weight: 600; padding: 4px 9px; border-radius: 99px; white-space: nowrap; box-shadow: 0 2px 8px rgb(0 0 0 / .25); }
+.pk.dot { width: 13px; height: 13px; padding: 0; }
+.pk.x { background: var(--bad); }
+.num { position: absolute; left: 0; top: 0; width: 22px; height: 22px; border-radius: 50%; background: var(--bg); border: 2px solid var(--c); color: var(--c); font-size: 13px; font-weight: 700; display: grid; place-items: center; line-height: 1; }
+
+.it { transition: opacity .3s; }
+.it.gone { opacity: 0 !important; visibility: hidden; }
+.it.dim { opacity: .42; }
+.it.dim:has(> .note), .it.dim.note { opacity: 1; }
+.it.hit > * { animation: hit .45s; }
+@keyframes hit { 40% { transform: scale(1.05); box-shadow: 0 0 0 5px color-mix(in srgb, var(--c) 35%, transparent); } }
+.node { background: var(--bg); border: 2px solid var(--ink); border-radius: 10px; padding: 9px 10px; text-align: center; transition: border-color .3s, background .3s; margin: 0 auto; max-width: 190px; min-height: inherit; }
+.node svg { width: 28px; height: 28px; display: block; margin: 0 auto 3px; fill: none; stroke: var(--k); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.node b { display: block; font-size: 14px; line-height: 1.25; font-weight: 700; overflow-wrap: break-word; }
+.node small { display: block; font-size: 13px; line-height: 1.3; color: var(--soft); overflow-wrap: break-word; }
+.node .v { display: inline-block; margin-top: 5px; font-size: 13px; line-height: 1.3; font-weight: 600; color: var(--c); font-variant-numeric: tabular-nums; }
+.node .load { height: 6px; border-radius: 3px; background: var(--pane); margin-top: 6px; overflow: hidden; }
+.node .load i { display: block; height: 100%; background: var(--c); transition: width .5s, background .3s; }
+.node.s-hot { border-color: var(--bad); --c: var(--bad); background: color-mix(in srgb, var(--bad) 9%, var(--bg)); }
+.node.s-good { border-color: var(--ok); --c: var(--ok); }
+.node.s-warn { border-color: var(--warn); --c: var(--warn); }
+.node.s-down { border-style: dashed; border-color: var(--bad); --c: var(--bad); background: repeating-linear-gradient(45deg, var(--bg) 0 8px, color-mix(in srgb, var(--bad) 14%, var(--bg)) 8px 16px); }
+.node.s-off { border-style: dashed; border-color: var(--line); color: var(--soft); }
+.k-ink { --k: var(--ink); } .k-run { --k: var(--go); } .k-data { --k: var(--alt); } .k-queue { --k: var(--warn); } .k-out { --k: var(--ok); }
+
+.box { background: var(--bg); border: 1.5px solid var(--line); border-radius: 10px; padding: 10px 12px; font-size: 13.5px; line-height: 1.4; min-height: inherit; }
+.box h4 { margin: 0 0 7px; font-size: 14px; line-height: 1.25; font-weight: 700; }
+.box table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+.box th { text-align: left; font-weight: 600; color: var(--soft); padding: 2px 8px 4px 0; font-size: 13px; }
+.box td { padding: 4px 8px 4px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; transition: background .3s; }
+.box tr[class] td { background: color-mix(in srgb, var(--c) 15%, transparent); font-weight: 600; }
+.box tr.t-off td { background: none; color: var(--soft); text-decoration: line-through; font-weight: 400; }
+.box .bar { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 1px 8px; margin-top: 6px; }
+.box .bar em { font-style: normal; font-weight: 700; color: var(--c); font-variant-numeric: tabular-nums; }
+.box .bar i { grid-column: 1 / -1; height: 9px; border-radius: 5px; background: var(--pane); overflow: hidden; }
+.box .bar i::before { content: ""; display: block; height: 100%; width: var(--w); background: var(--c); border-radius: 5px; transition: width .6s; }
+.box .cells { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 5px; }
+.box .cells > span { flex-basis: 100%; color: var(--soft); font-size: 13px; }
+.box .cells b { min-width: 28px; min-height: 28px; padding: 3px 7px; border-radius: 6px; border: 1.5px solid var(--c); background: color-mix(in srgb, var(--c) 16%, var(--bg)); font-weight: 600; font-size: 13px; display: grid; place-items: center; text-align: center; font-variant-numeric: tabular-nums; transition: background .3s, border-color .3s; }
+.box .cells b.t-off { background: none; border-style: dashed; color: var(--soft); }
+.box pre { margin: 0; white-space: pre-wrap; font: 13px/1.5 ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace; overflow-wrap: anywhere; }
+.box svg { display: block; width: 100%; height: auto; margin: 0 auto; overflow: visible; }
+.box svg.ring { max-width: 300px; } .box svg.map { max-width: 330px; } .box svg.tree { max-height: 330px; }
+.box svg text { fill: var(--ink); text-anchor: middle; dominant-baseline: central; font-weight: 600; }
+.box svg circle, .box svg rect { transition: cx .6s, cy .6s, r .4s, fill .3s, stroke .3s; }
+.note { background: var(--c); color: var(--bg); border-radius: 10px; padding: 14px 16px; font-weight: 600; font-size: 15px; line-height: 1.4; min-height: inherit; display: grid; align-content: center; }
+.note code { background: none; color: inherit; padding: 0; }
+.time { position: relative; margin-top: 4px; }
+.time .lane { position: relative; height: 34px; border-top: 1px solid var(--line); }
+.time .lane > small { position: absolute; left: 0; top: 1px; font-size: 13px; color: var(--soft); }
+.time .lane.named { height: 52px; } .time .lane.named .sp, .time .lane.named .mk { top: 22px; }
+.time .sp { position: absolute; top: 4px; height: 26px; border-radius: 6px; background: color-mix(in srgb, var(--c) 20%, var(--bg)); border: 1.5px solid var(--c); font-size: 13px; line-height: 22px; font-weight: 600; text-align: center; white-space: nowrap; overflow: hidden; transition: left .5s, width .5s; }
+.time .mk { position: absolute; top: 7px; width: 20px; height: 20px; margin-left: -10px; border-radius: 50%; background: var(--c); color: var(--bg); font-size: 12px; line-height: 20px; text-align: center; font-weight: 700; transition: left .5s; z-index: 1; }
+.time .ax { display: flex; justify-content: space-between; border-top: 1.5px solid var(--ink); font-size: 13px; color: var(--soft); padding-top: 2px; font-variant-numeric: tabular-nums; }
+
+#flow { list-style: none; margin: 0; padding: 0; font-size: 14.5px; line-height: 1.42; }
+#flow li { position: relative; padding: 7px 8px 7px 36px; border-radius: 8px; color: var(--soft); transition: background .3s; }
+#flow li::before { content: attr(data-n); position: absolute; left: 6px; top: 7px; width: 22px; height: 22px; border-radius: 50%; border: 2px solid var(--line); font-size: 13px; font-weight: 700; display: grid; place-items: center; line-height: 1; box-sizing: border-box; }
+#flow li > b:first-child { display: block; font-weight: 600; }
+#flow li.done, #flow li.on { color: var(--ink); }
+#flow li.done::before, #flow li.on::before { border-color: var(--c); color: var(--c); }
+#flow li.on { background: color-mix(in srgb, var(--c) 13%, transparent); }
+#flow li.on::before { background: var(--c); color: var(--bg); }
+#flow .none { padding-left: 8px; } #flow .none::before { display: none; }
+
+#play { position: sticky; bottom: 0; z-index: 4; background: var(--bg); border-top: 1px solid var(--line); margin-top: 14px; }
+#play .wrap { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 4px 16px; align-items: center; padding-block: 8px; }
+.keys { display: flex; gap: 6px; }
+#play button, #play select { min-height: 44px; min-width: 44px; border: 1px solid var(--line); border-radius: 9px; background: var(--pane); padding: 0 10px; }
+#play svg { width: 20px; height: 20px; fill: currentColor; display: block; margin: auto; }
+#play #go { background: var(--ink); border-color: var(--ink); color: var(--bg); min-width: 62px; }
+#seek { width: 100%; height: 32px; accent-color: var(--go); margin: 0; }
+#count { font-size: 14px; color: var(--soft); font-variant-numeric: tabular-nums; white-space: nowrap; margin-right: 10px; }
+
+.comps { padding-block: 30px 48px; }
+.comps h2 { font-size: 24px; line-height: 1.2; font-weight: 800; margin: 0 0 4px; }
+.comps > p { margin: 0 0 14px; color: var(--soft); }
+.comps dl { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); gap: 0 32px; margin: 0; }
+.comps dl > div { display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 0 12px; padding: 13px 0; border-top: 1px solid var(--line); align-content: start; }
+.comps svg { width: 32px; height: 32px; grid-row: span 3; fill: none; stroke: var(--k); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.comps dt { font-weight: 700; } .comps dd { margin: 0; font-size: 15px; }
+.comps dd + dd { color: var(--soft); }
+.comps .on dt { color: var(--go); } .comps .on { border-top: 2px solid var(--go); padding-top: 12px; }
+
+@media (max-width: 900px) {
+  .show { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  #stage { padding: 34px 12px 18px; margin-inline: calc(-1 * clamp(0px, 3vw, 8px)); }
+  #parts button { padding: 6px 10px; font-size: 15px; }
+}
+@media (max-width: 640px) {
+  .node { padding: 7px 5px; } .node b { font-size: 13px; } .node svg { width: 24px; height: 24px; }
+  #play .wrap { grid-template-columns: minmax(0, 1fr) auto; }
+  #seek { grid-column: 1; grid-row: 1; } #count { grid-column: 2; grid-row: 1; margin: 0; }
+  #play .right { display: contents; }
+}
+@media (prefers-reduced-motion: reduce) { *, *::before { transition: none !important; animation: none !important; } }
+</style>
+</head>
+<body class="solo">
+<header class="wrap top"><a href="../v1-ch09.html">← Chương trong sách</a><a href="../index.html">Mục lục</a><h1>Bò web</h1></header>
+<section id="player" aria-label="Hoạt hình từng bước">
+<div class="wrap">
+<nav id="parts" aria-label="Các phần"></nav>
+<div id="say" aria-live="polite"><h2></h2><p></p></div>
+<div class="show">
+  <div id="stage" role="img"><svg class="wires" aria-hidden="true"></svg><div id="grid"></div><div id="over" aria-hidden="true"></div></div>
+  <ol id="flow" aria-label="Luồng dữ liệu của bước này"></ol>
+</div>
+</div>
+<div id="play"><div class="wrap">
+  <div class="keys">
+    <button id="first" aria-label="Về đầu"><svg viewBox="0 0 24 24"><path d="M5 5h3v14H5zM20 5v14L9 12z"/></svg></button>
+    <button id="prev" aria-label="Bước trước"><svg viewBox="0 0 24 24"><path d="M17 5v14L6 12z"/></svg></button>
+    <button id="go" aria-label="Phát"></button>
+    <button id="next" aria-label="Bước sau"><svg viewBox="0 0 24 24"><path d="M7 5v14l11-7z"/></svg></button>
+    <button id="redo" aria-label="Chạy lại bước này"><svg viewBox="0 0 24 24"><path d="M12 5V1L6 6l6 5V7a5 5 0 1 1-5 5H5a7 7 0 1 0 7-7z"/></svg></button>
+  </div>
+  <input id="seek" type="range" min="0" value="0" aria-label="Kéo tới bước">
+  <div class="right"><span id="count"></span>
+  <select id="speed" aria-label="Tốc độ"><option value="0.6">0.6×</option><option value="1" selected>1×</option><option value="1.5">1.5×</option><option value="2.5">2.5×</option></select></div>
+</div></div>
+<div class="wrap comps"><h2>Ai làm việc gì</h2><p>Thành phần đang tham gia bước trên màn hình được tô màu.</p><dl></dl></div>
+</section>
+<script>
+const SCENE = {
+  id: "v1-ch09", vol: 1, ch: 9, title: "Web crawler", vi: "Bò web", folder: "vol1/ch09-web-crawler",
+  one: "Mỗi website có **hàng đợi riêng và giờ được tải tiếp riêng**; nhiều máy cùng lấy việc mà không website nào bị dội.",
+  search: "Step-by-step animation in Vietnamese of a polite distributed web crawler: a URL frontier with one queue per host, crawl delays, a Bloom filter for seen URLs and content deduplication. Shows how a naive queue hammers one site, how traps are capped and how a dead crawler's host is taken over.",
+  comps: [
+    { n: "Crawler", k: "worker", on: ["w", "w1", "w2", "w3"], role: "Lấy một host tới giờ, tải một trang, rút link, đẩy link mới. Không giữ trạng thái riêng nên thêm bao nhiêu bản cũng được.", miss: "Đây là phần làm việc; một bản chết thì bản khác làm tiếp." },
+    { n: "Frontier (Redis)", k: "cache", on: ["fr", "q"], role: "Mỗi host một hàng đợi, kèm **thời điểm sớm nhất** được tải tiếp. Lấy việc bằng một Lua script.", miss: "Thiếu nó: các máy cùng lao vào một website." },
+    { n: "Cache robots.txt", k: "cache", on: ["rb"], role: "Nhớ luật của từng website trong 1 giờ: được vào đâu, phải cách nhau bao lâu.", miss: "Thiếu nó: hoặc không tuân luật, hoặc tải lại robots.txt cho mỗi trang." },
+    { n: "Bloom filter", k: "cache", on: ["bf"], role: "Trả lời “đã thấy URL này chưa” bằng một dãy bit cố định, 2 MB.", miss: "Thiếu nó: lưu 10 tỉ URL dạng chuỗi tốn khoảng 800 GB." },
+    { n: "PostgreSQL", k: "db", on: ["pg"], role: "Lưu kết quả từng trang, nội dung đã tách chữ và đồ thị link.", miss: "Thiếu nó: bò xong không còn gì để dùng." },
+  ],
+  boards: {
+    grow: { cols: 3, items: {
+      w: { k: "worker", at: [1, 1], n: "Crawler", v: "có 1 URL gốc" },
+      tr: { w: "tree", at: [2, 1, 2, 1], title: "Trang đã biết", nodes: [{ id: "r", t: "news.test/", c: "go" }] },
+      b: { w: "bars", at: [2, 2, 2, 1], title: "Mục tiêu 1 tỉ trang mỗi tháng (ước lượng)", rows: [["trang mỗi giây", 40, "~400"], ["lúc cao điểm", 80, "~800", "warn"], ["HTML mỗi tháng", 100, "~500 TB", "alt"]], hide: true },
+    } },
+    one: { cols: 4, items: {
+      q: { w: "cells", at: [1, 1, 1, 3], title: "Một hàng đợi chung", rows: [{ l: "đầu hàng", c: ["news/1", "news/2", "news/3", "news/4", "news/5"] }, { l: "cuối hàng", c: [["shop/1", "alt"], ["blog/1", "warn"]] }] },
+      w1: { k: "worker", at: [2, 1], n: "crawler-1" }, w2: { k: "worker", at: [2, 2], n: "crawler-2" }, w3: { k: "worker", at: [2, 3], n: "crawler-3" },
+      s1: { k: "ext", at: [3, 2, 2, 1], n: "news.test", v: "bình thường", load: 10 }, s2: { k: "ext", at: [3, 1, 2, 1], n: "shop.test", v: "không ai tải", s: "off" }, s3: { k: "ext", at: [3, 3, 2, 1], n: "blog.test", v: "không ai tải", s: "off" },
+    } },
+    trap: { cols: 3, items: {
+      w: { k: "worker", at: [1, 1], n: "Crawler" },
+      c: { w: "cells", at: [2, 1, 2, 1], title: "Cuốn lịch trap.test", rows: [{ l: "trang đã tải", c: ["/", "1/2026"] }] },
+      say: { w: "note", at: [2, 2, 2, 1], t: "Mọi link đều mới, mọi trang đều khác nhau. Không có gì báo là phải dừng.", c: "bad", hide: true },
+    } },
+    mem: { cols: 2, items: {
+      b: { w: "bars", at: [1, 1], title: "Nhớ 10 tỉ URL đã thấy", rows: [["lưu nguyên chuỗi, ~80 byte", 100, "~800 GB", "bad"]] },
+      t: { w: "table", at: [2, 1], title: "Năm địa chỉ, một trang", cols: ["Link gặp trên web", "Tải?"], rows: [["http://shop.test/p?id=3", "có"], ["HTTP://Shop.TEST:80/p?id=3", "có"], ["/p?id=3#reviews", "có"], ["/p?id=3&utm_source=mail", "có"], ["/a/../p?id=3", "có"]] },
+    } },
+    front: { cols: 4, items: {
+      fr: { w: "table", at: [1, 1, 2, 3], title: "Frontier", cols: ["Host", "Được tải từ", "URL chờ"], rows: [["news.test", "ngay", "40"], ["shop.test", "ngay", "12"], ["slow.test", "ngay", "9"]] },
+      w1: { k: "worker", at: [3, 1], n: "crawler-1", v: "rảnh" }, rb: { k: "cache", at: [3, 2], n: "Cache robots.txt", v: "news, shop: đã có" }, w2: { k: "worker", at: [3, 3], n: "crawler-2", v: "rảnh" },
+      s1: { k: "ext", at: [4, 1], n: "news.test" }, s2: { k: "ext", at: [4, 3], n: "shop.test" }, s3: { k: "ext", at: [4, 2], n: "slow.test" },
+    } },
+    pace: { cols: 1, items: {
+      tl: { w: "time", at: [1, 1], title: "Mỗi host một nhịp riêng, R là lượt tải robots.txt", label: "Trục thời gian", from: 0, to: 3, ticks: ["0 giây", "1 giây", "2 giây", "3 giây"], lanes: ["news.test, cách 200 ms", "shop.test, cách 200 ms", "slow.test, Crawl-delay: 1"], marks: [], spans: [] },
+      m: { w: "table", at: [1, 2], title: "Website tự đo khoảng cách giữa hai request", cols: ["Host", "Ngắn nhất", "Yêu cầu", "Quá nhanh"], rows: [["news.test", "203 ms", "200 ms", "0"], ["shop.test", "204 ms", "200 ms", "0"], ["slow.test", "1004 ms", "1000 ms", "0"]], hide: true },
+    } },
+    norm: { cols: 1, items: { t: { w: "table", at: [1, 1], title: "Hàm normalize()", cols: ["Link gặp trên web", "Sau khi chuẩn hóa"], rows: [["HTTP://Shop.TEST:80/a", "?"], ["http://shop.test/a/./b/../c", "?"], ["http://shop.test/p?b=2&a=1", "?"], ["http://shop.test/p?id=3&utm_source=mail", "?"], ["http://shop.test/p#reviews", "?"], ["mailto:..., javascript:...", "?"]] } } },
+    bloom: { cols: 3, items: {
+      w1: { k: "worker", at: [1, 1], n: "crawler-1" }, w2: { k: "worker", at: [1, 2], n: "crawler-2" },
+      bf: { w: "cells", at: [2, 1, 2, 1], title: "Bloom filter 16 bit", rows: [0, 8].map((k) => ({ l: `bit ${k} tới ${k + 7}`, c: [...Array(8)].map((_, i) => [String(i + k), "off"]) })) },
+      r: { w: "table", at: [2, 2, 2, 1], title: "Các URL đã hỏi", cols: ["URL", "3 bit", "Kết luận"], rows: [["/a", "2, 7, 11", ""], ["/b", "4, 7, 13", ""], ["/a lần nữa", "2, 7, 11", ""], ["/c", "2, 4, 11", ""]] },
+    } },
+    dup: { cols: 4, items: {
+      s1: { k: "ext", at: [1, 1], n: "blog.test", sub: "bài gốc" }, s2: { k: "ext", at: [1, 2], n: "mirror.test", sub: "chép lại, menu khác" },
+      w: { k: "worker", at: [2, 1, 1, 2], n: "Crawler" },
+      pg: { w: "table", at: [3, 1, 2, 2], title: "Bảng pages", cols: ["URL", "SHA-256 của chữ", "Kết quả"], rows: [["", "", ""], ["", "", ""]] },
+    } },
+    cap: { cols: 1, items: {
+      c: { w: "cells", at: [1, 1], title: "trap.test với max_depth = 6", rows: [{ l: "độ sâu 0 tới 6: được tải", c: ["/", "1/2026", "2/2026", "3/2026", "4/2026", "5/2026", "6/2026"] }, { l: "độ sâu 7", c: [""] }] },
+      t: { w: "table", at: [1, 2], title: "Hai lớp chặn, đo trong repo", cols: ["Cấu hình", "Dừng ở", "Cái giá"], rows: [["độ sâu tối đa 6", "7 trang", "cắt cả website sâu thật"], ["tối đa 50 trang mỗi host", "50 trang", "cắt cả website lớn"]] },
+    } },
+    end: { cols: 2, items: {
+      l: { w: "bars", at: [1, 1], title: "Nhớ 10 tỉ URL đã thấy", rows: [["lưu nguyên chuỗi", 100, "~800 GB", "bad"], ["Bloom filter, sai 1%", 2, "~12 GB", "ok"]] },
+      n: { w: "note", at: [2, 1], t: "Chạy song song trên **nhiều host**, không phải nhiều request vào **một host**.", c: "ok" },
+    } },
+  },
+  steps: [
+    { p: 0, b: "grow", h: "Tải trang, rút link, rồi lặp lại", t: "Crawler bắt đầu từ vài URL gốc. Mỗi trang tải xong lại lộ ra thêm link để đi tiếp.", flows: [
+      { f: "w", to: "tr", m: "tải news.test/", set: { tr: { nodes: [{ id: "r", t: "news.test/", c: "ok" }, { id: "a", p: "r", t: "/article/1" }, { id: "b", p: "r", t: "/article/2" }] }, w: { v: "thêm 2 link" } } },
+      { f: "w", to: "tr", m: "tải /article/1", set: { tr: { nodes: [{ id: "r", t: "news.test/", c: "ok" }, { id: "a", p: "r", t: "/article/1", c: "ok" }, { id: "b", p: "r", t: "/article/2" }, { id: "c", p: "a", t: "shop.test/" }, { id: "d", p: "a", t: "/article/7" }] }, w: { v: "còn 3 link chờ" } } }] },
+    { p: 0, b: "grow", h: "Mười trang thì dễ, một tỉ trang thì khác", t: "Một vòng lặp trên một máy không đủ. Cần nhiều máy cùng làm, mà không giẫm chân nhau và không làm phiền website.", set: { b: { hide: false } } },
+
+    { p: 1, b: "one", h: "Ý đầu tiên: một hàng đợi chung", t: "Trang chủ của news.test có hàng trăm link nội bộ, nên đầu hàng toàn là news.test. Ba máy lấy liền nhau thì cùng dội vào một chỗ.", flows: [
+      { f: "q", to: "w1", m: "news/1" }, { f: "q", to: "w2", m: "news/2", w: true }, { f: "q", to: "w3", m: "news/3", w: true, set: { q: { rows: [{ l: "đầu hàng", c: ["news/4", "news/5"] }, { l: "cuối hàng", c: [["shop/1", "alt"], ["blog/1", "warn"]] }] } } },
+      { f: "w1", to: "s1", m: "GET", n: 6, c: "bad" }, { f: "w2", to: "s1", m: "GET", n: 6, c: "bad", w: true }, { f: "w3", to: "s1", m: "GET", n: 6, c: "bad", w: true, note: "Website nhỏ có thể sập, hoặc chặn IP của ta.", set: { s1: { v: "quá tải", load: 100, s: "hot" } } }] },
+    { p: 1, b: "trap", h: "Có những website không bao giờ hết trang", t: "Cuốn lịch này có link “tháng sau” ở mọi trang. Crawler cứ đi theo, tưởng mình đang tìm được trang mới.", flows: [
+      { f: "w", to: "c", m: "tháng sau", n: 3, c: "bad", set: { c: { rows: [{ l: "trang đã tải", c: ["/", "1/2026", "2/2026", "3/2026", ["...", "warn"]] }] } } },
+      { f: "w", to: "c", m: "tháng sau nữa", n: 9, c: "bad", set: { c: { rows: [{ l: "trang đã tải", c: ["/", "1/2026", "2/2026", "3/2026", ["...", "warn"], ["12/2099", "bad"], ["1/2100", "bad"], ["...", "bad"]] }] }, say: { hide: false } } }] },
+    { p: 1, b: "mem", h: "Ghi lại mọi URL đã thấy thì không đủ chỗ", t: "Muốn khỏi tải lại phải nhớ URL đã gặp. Nhưng 10 tỉ chuỗi là quá lớn, mà một trang lại mang nhiều địa chỉ nên vẫn bị tải nhiều lần.", set: { t: { hl: { 1: "bad", 2: "bad", 3: "bad", 4: "bad" } } } },
+
+    { p: 2, b: "front", h: "Mỗi host một hàng đợi, kèm giờ được tải tiếp", t: "Bảng này gọi là frontier. Crawler không xin một URL, mà xin **một host đã tới giờ**. Lua script chọn host và đánh dấu bận trong một bước.", flows: [
+      { f: "w1", to: "fr", m: "TAKE", note: "Xin host nào có giờ không muộn hơn bây giờ.", set: { fr: { rows: [["news.test", "crawler-1 giữ", "39"], ["shop.test", "ngay", "12"], ["slow.test", "ngay", "9"]], hl: { 0: "go" } }, w1: { v: "giữ news.test" } } },
+      { f: "w2", to: "fr", m: "TAKE", note: "news.test đã có người giữ, nên nhận shop.test.", set: { fr: { rows: [["news.test", "crawler-1 giữ", "39"], ["shop.test", "crawler-2 giữ", "11"], ["slow.test", "ngay", "9"]], hl: { 0: "go", 1: "go" } }, w2: { v: "giữ shop.test" } } },
+      { f: "w1", to: "s1", m: "GET", c: "ok" }, { f: "w2", to: "s2", m: "GET", c: "ok", w: true, note: "Mỗi website chỉ có một request tại một thời điểm." }] },
+    { p: 2, b: "front", h: "Trả host lại, nhưng hẹn 200 ms sau mới được tải tiếp", t: "Tải xong, crawler trả host về bảng với giờ mới. Trong lúc host đó nghỉ, crawler đi làm việc khác.", flows: [
+      { f: "w1", to: "fr", m: "RELEASE news.test", c: "ok", set: { fr: { rows: [["news.test", "200 ms nữa", "45"], ["shop.test", "crawler-2 giữ", "11"], ["slow.test", "ngay", "9"]], hl: { 0: "warn", 1: "go" } }, w1: { v: "rảnh" } } },
+      { f: "w1", to: "fr", m: "TAKE", note: "news.test chưa tới giờ, nên nhận slow.test.", set: { fr: { rows: [["news.test", "200 ms nữa", "45"], ["shop.test", "crawler-2 giữ", "11"], ["slow.test", "crawler-1 giữ", "8"]], hl: { 0: "warn", 1: "go", 2: "go" } }, w1: { v: "giữ slow.test" } } }] },
+    { p: 2, b: "front", h: "Lần đầu tới một website: đọc robots.txt trước", t: "slow.test yêu cầu mỗi lần tải cách nhau 1 giây. Đọc robots.txt cũng là một request, nên phải chờ 1 giây rồi mới tải trang đầu.", flows: [
+      { f: "w1", to: "rb", m: "có luật slow.test?", c: "warn", note: "Chưa có trong cache." }, { f: "w1", to: "s3", m: "GET /robots.txt" }, { f: "s3", to: "w1", m: "Crawl-delay: 1", c: "alt", set: { w1: { v: "chờ 1 giây" } } },
+      { f: "w1", to: "rb", m: "nhớ 1 giờ", c: "alt", set: { rb: { v: "news, shop, slow: đã có" } } }, { f: "w1", to: "s3", m: "GET /page/0", c: "ok" },
+      { f: "w1", to: "fr", m: "RELEASE slow.test", c: "ok", set: { w1: { v: "rảnh" }, fr: { rows: [["news.test", "ngay", "45"], ["shop.test", "crawler-2 giữ", "11"], ["slow.test", "1 giây nữa", "8"]], hl: { 1: "go", 2: "warn" } } } }] },
+    { p: 2, b: "pace", h: "Nhiều host chạy song song, mỗi host vẫn thong thả", t: "news và shop cách nhau 200 ms, slow cách 1 giây. Muốn nhanh hơn thì thêm host, không phải dồn thêm vào một host.", set: { tl: {
+      marks: [...[0, .22, .44, .66, .88, 1.1, 1.32, 1.54, 1.76, 1.98, 2.2, 2.42, 2.64, 2.86].flatMap((x, i) => [{ at: x + .04, t: i ? "" : "R" }, { at: x + .08, t: i ? "" : "R", lane: 1, c: "alt" }]), { at: .05, t: "R", lane: 2, c: "warn" }],
+      spans: [{ a: 1.07, b: 1.47, t: "/0", c: "warn", lane: 2 }, { a: 2.48, b: 2.88, t: "/1", c: "warn", lane: 2 }] }, m: { hide: false } } },
+    { p: 2, b: "norm", h: "Trước khi hỏi đã thấy chưa, viết URL về một dạng", t: "Hạ chữ hoa, bỏ cổng mặc định, rút gọn đường dẫn, sắp tham số, bỏ mã theo dõi và phần sau dấu #.", flows: [
+      { f: "t", to: "t", m: "viết lại", c: "ok", set: { t: { rows: [["HTTP://Shop.TEST:80/a", "http://shop.test/a"], ["http://shop.test/a/./b/../c", "http://shop.test/a/c"], ["http://shop.test/p?b=2&a=1", "http://shop.test/p?a=1&b=2"], ["http://shop.test/p?id=3&utm_source=mail", "http://shop.test/p?id=3"], ["http://shop.test/p#reviews", "http://shop.test/p"], ["mailto:..., javascript:...", "bỏ, không phải trang web"]], hl: { 5: "off" } } } }] },
+    { p: 2, b: "bloom", h: "Bloom filter: mỗi URL bật vài bit", t: "Bản thu nhỏ: 16 bit, hàm băm chỉ ra 3 vị trí cho mỗi URL. Còn bit nào đang tắt thì **chắc chắn** chưa thấy URL này: bật lên rồi đưa vào hàng đợi.", flows: [
+      { f: "w1", to: "bf", m: "/a: bit 2, 7, 11", c: "ok", set: { bf: { rows: [0, 8].map((k) => ({ l: `bit ${k} tới ${k + 7}`, c: [...Array(8)].map((_, i) => [String(i + k), [2, 7, 11].includes(i + k) ? "ok" : "off"]) })) }, r: { rows: [["/a", "2, 7, 11", "mới"], ["/b", "4, 7, 13", ""], ["/a lần nữa", "2, 7, 11", ""], ["/c", "2, 4, 11", ""]], hl: { 0: "ok" } } } },
+      { f: "w2", to: "bf", m: "/b: bit 4, 7, 13", c: "ok", note: "Bit 7 đã bật sẵn, nhưng 4 và 13 thì chưa.", set: { bf: { rows: [0, 8].map((k) => ({ l: `bit ${k} tới ${k + 7}`, c: [...Array(8)].map((_, i) => [String(i + k), [2, 4, 7, 11, 13].includes(i + k) ? "ok" : "off"]) })) }, r: { rows: [["/a", "2, 7, 11", "mới"], ["/b", "4, 7, 13", "mới"], ["/a lần nữa", "2, 7, 11", ""], ["/c", "2, 4, 11", ""]], hl: { 0: "ok", 1: "ok" } } } }] },
+    { p: 2, b: "bloom", h: "Gặp lại thì cả ba bit đã bật", t: "crawler-2 gặp lại /a: ba bit đều bật, bỏ qua. Kiểm tra và bật bit nằm trong một Lua script, nên hai máy không cùng nhận một URL.", flows: [
+      { f: "w2", to: "bf", m: "/a: bit 2, 7, 11", c: "warn", set: { bf: { rows: [0, 8].map((k) => ({ l: `bit ${k} tới ${k + 7}`, c: [...Array(8)].map((_, i) => [String(i + k), [2, 7, 11].includes(i + k) ? "warn" : [4, 13].includes(i + k) ? "ok" : "off"]) })) }, r: { rows: [["/a", "2, 7, 11", "mới"], ["/b", "4, 7, 13", "mới"], ["/a lần nữa", "2, 7, 11", "đã thấy, bỏ"], ["/c", "2, 4, 11", ""]], hl: { 2: "warn" } } } }] },
+    { p: 2, b: "bloom", h: "Đôi khi nó nhầm, nhưng chỉ nhầm một chiều", t: "/c chưa từng gặp, mà ba bit của nó đã do /a và /b bật. Ta **bỏ sót** một trang, chứ không bao giờ tải trùng. Với crawler, đó là cái giá rẻ.", flows: [
+      { f: "w1", to: "bf", m: "/c: bit 2, 4, 11", c: "bad", note: "Bản thật có 2²⁴ bit và 7 vị trí: tới 1 triệu URL chỉ nhầm khoảng 0,2%.", set: { bf: { rows: [0, 8].map((k) => ({ l: `bit ${k} tới ${k + 7}`, c: [...Array(8)].map((_, i) => [String(i + k), [2, 4, 11].includes(i + k) ? "bad" : [7, 13].includes(i + k) ? "ok" : "off"]) })) }, r: { rows: [["/a", "2, 7, 11", "mới"], ["/b", "4, 7, 13", "mới"], ["/a lần nữa", "2, 7, 11", "đã thấy, bỏ"], ["/c", "2, 4, 11", "đã thấy (nhầm)"]], hl: { 3: "bad" } } } }] },
+    { p: 2, b: "dup", h: "URL khác nhau, nội dung giống nhau", t: "mirror.test chép lại bài của blog.test. Crawler băm phần chữ, bỏ chữ trong link vì menu mỗi nơi một khác, rồi so dấu vân tay.", flows: [
+      { f: "s1", to: "w", m: "bài 1" }, { f: "w", to: "w", m: "băm chữ: 9f3c...", c: "alt", note: "Redis: `SET content:<hash> <url> NX`, ai đặt được trước là bản gốc." }, { f: "w", to: "pg", m: "chưa có, lưu", c: "ok", set: { pg: { rows: [["blog.test/post/1", "9f3c...", "stored"], ["", "", ""]] } } },
+      { f: "s2", to: "w", m: "bài 1 chép lại" }, { f: "w", to: "pg", m: "9f3c... đã có", c: "warn", note: "Trỏ về bản gốc và không rút link nữa.", set: { pg: { rows: [["blog.test/post/1", "9f3c...", "stored"], ["mirror.test/post/1", "9f3c...", "duplicate"]], hl: { 1: "warn" } } } }] },
+
+    { p: 3, b: "cap", h: "Rơi vào bẫy lịch: chặn theo độ sâu và số trang", t: "Độ sâu là số lần bấm link tính từ URL gốc. Quá 6 thì không đưa vào hàng đợi, nên cuốn lịch vô tận dừng ở 7 trang.", keep: ["t"], flows: [
+      { f: "c", to: "c", m: "tháng 7: độ sâu 7", c: "bad", set: { c: { rows: [{ l: "độ sâu 0 tới 6: được tải", c: ["/", "1/2026", "2/2026", "3/2026", "4/2026", "5/2026", "6/2026"].map((x) => [x, "ok"]) }, { l: "độ sâu 7: bỏ", c: [["7/2026", "bad"]] }] } } }] },
+    { p: 3, b: "front", h: "Một crawler chết khi đang giữ host", t: "Giữ host là **thuê** 30 giây, không phải giữ mãi. Hết hạn mà không ai trả, crawler khác nhận lại **đúng URL đang tải dở**, rồi làm tiếp hàng đợi.", set: { w1: { s: "down", v: "đã chết" }, w2: { v: "đã làm xong news, shop" }, rb: { v: "news, shop, slow: đã có" }, fr: { rows: [["news.test", "hết việc", "0"], ["shop.test", "hết việc", "0"], ["slow.test", "crawler-1 giữ", "8"]], hl: { 2: "bad" } } }, flows: [
+      { f: "fr", to: "fr", m: "hết hạn 30 giây", c: "warn", set: { fr: { rows: [["news.test", "hết việc", "0"], ["shop.test", "hết việc", "0"], ["slow.test", "ngay (hết hạn thuê)", "8"]], hl: { 2: "warn" } } } },
+      { f: "w2", to: "fr", m: "TAKE", note: "Nhận lại URL dở từ `hosts:inflight`; 8 URL còn chờ vẫn nguyên.", set: { w2: { v: "giữ slow.test" }, fr: { rows: [["news.test", "hết việc", "0"], ["shop.test", "hết việc", "0"], ["slow.test", "crawler-2 giữ", "8"]], hl: { 2: "ok" } } } }, { f: "w2", to: "s3", m: "GET", c: "ok" }] },
+    { p: 3, b: "front", h: "Website trả lỗi 5xx ở robots.txt", t: "Không đọc được luật thì coi như **cấm hết** trong 60 giây rồi thử lại. Website đang trục trặc thì càng không nên tải thêm. Còn 404 nghĩa là không có luật.", reset: true, set: { rb: { v: "chưa có shop.test" }, w2: { v: "giữ shop.test" } }, flows: [
+      { f: "w2", to: "rb", m: "có luật shop.test?", c: "warn" }, { f: "w2", to: "s2", m: "GET /robots.txt" }, { f: "s2", to: "w2", m: "503", c: "bad", set: { s2: { s: "warn", v: "đang trục trặc" } } }, { f: "w2", to: "rb", m: "cấm hết, 60 giây", c: "warn", set: { rb: { v: "shop: cấm 60 giây", s: "warn" }, w2: { v: "không tải trang nào" } } }] },
+
+    { p: 4, b: "end", h: "Điều cần giữ lại", t: "Crawler giỏi không phải là crawler nhanh nhất, mà là crawler biết chỗ nào đã tới, chỗ nào phải chờ và chỗ nào nên bỏ." },
+  ],
+  book: {
+    nums: [["~400 trang/giây", "để đạt 1 tỉ trang mỗi tháng"], ["~12 GB so với ~800 GB", "Bloom filter so với lưu nguyên 10 tỉ URL"], ["200 ms", "khoảng cách mặc định giữa hai lần tải một host"], ["30 giây", "hạn thuê một host"], ["1 request", "tối đa đang chạy vào một host"]],
+    ask: ["Nhiều máy cùng làm mà không giẫm chân nhau.", "Không dội request vào một website, tuân theo `robots.txt`.", "Không tải lại URL đã thấy, không lưu nội dung trùng.", "Không sa vào bẫy sinh link vô tận.", "Một máy chết thì máy khác làm tiếp."],
+    naive: [
+      ["Một hàng đợi chung", "Đầu hàng toàn một host, mọi máy dội vào đó", "Mỗi host một hàng đợi và một giờ được tải tiếp"],
+      ["Lưu mọi URL trong một tập", "10 tỉ URL tốn khoảng 800 GB", "Bloom filter khoảng 12 GB, chấp nhận bỏ sót một ít"],
+      ["So URL như hai chuỗi chữ", "Hoa thường, `utm_*`, `#` làm một trang thành nhiều URL", "Chuẩn hóa trước khi hỏi Bloom filter"],
+      ["Có link là đi theo", "Cuốn lịch vô tận không bao giờ xong", "Chặn theo độ sâu và số trang mỗi host"],
+    ],
+    flow: [
+      ["Một URL được đưa vào hàng đợi", ["Chuẩn hóa URL", "Quá độ sâu cho phép thì bỏ", "Hỏi Bloom filter: có lẽ đã thấy thì bỏ", "Host đã đủ số trang thì bỏ", "Vào hàng đợi của host"]],
+      ["Một URL được tải", ["TAKE một host đã tới giờ, thuê 30 giây", "Kiểm tra robots.txt", "GET, tối đa 5 giây và 1 MB", "Băm phần chữ; trùng thì ghi `duplicate` và dừng", "Mới thì lưu, rút link, đưa link vào hàng đợi", "RELEASE host kèm khoảng nghỉ"]],
+    ],
+    why: [
+      ["Frontier chia theo host", "Lịch sự có sẵn trong cấu trúc, không cần các máy bàn nhau", "Ít host thì thêm máy cũng không nhanh hơn"],
+      ["Lấy việc bằng một Lua script", "Không bao giờ hai máy cùng giữ một host", "Redis thành điểm nghẽn; lớn lên phải chia theo host"],
+      ["Bloom filter", "Bộ nhớ cố định, nhỏ", "Bỏ sót một ít trang, không xóa được phần tử"],
+      ["Không tự đi theo redirect", "URL đích cũng được kiểm tra robots và giãn cách", "Thêm một vòng qua hàng đợi"],
+      ["SHA-256 trên phần chữ", "Bắt được bản sao y hệt, rẻ", "Khác một chữ là lọt; bản gần giống cần SimHash"],
+    ],
+    fail: [["Crawler chết khi đang giữ host", "Hết 30 giây thì máy khác nhận lại đúng URL đang tải dở, tối đa 3 lần giao"], ["robots.txt trả 5xx", "Cấm hết trong 60 giây rồi thử lại"], ["Trang không trả lời hoặc quá lớn", "Cắt sau 5 giây hoặc 1 MB, ghi `error` hay `too_big`"], ["Bẫy sinh link vô tận", "Dừng ở `max_depth` hoặc `max_pages_per_host`"], ["Redis chết", "Cả hệ thống dừng: đây là điểm hỏng duy nhất của bản mẫu"]],
+    fixed: ["URL rời hàng đợi ngay khi được lấy. Crawler chết lúc đang tải thì URL đó **mất hẳn**, kéo theo mọi link bên trong. README cũng ghi nhầm hàng đợi là list, trong khi code dùng sorted set.", "Chép URL sang `hosts:inflight` cho tới khi tải xong; hết hạn thuê thì giao lại, tối đa 3 lần. Mỗi lượt thuê có mã riêng để máy chậm không nhả nhầm host. README đã sửa.", "Đã chạy crawler thật với Redis giả lập và PostgreSQL bản WASM, cho nó chết giữa chừng: code cũ lưu 0 trang, code mới lưu đủ 3 trên 3. Chưa chạy cả hệ thống bằng Docker.", "Lấy việc ra khỏi hàng đợi chưa phải là làm xong. Còn một khe nhỏ: chết đúng giữa lúc ghi Bloom filter và lúc đẩy link mới vào hàng đợi thì vẫn mất link đó."],
+    terms: [["Frontier", "tập URL đang chờ tải, kèm luật ai được tải trước"], ["Politeness", "giữ khoảng cách giữa các lần tải để không làm phiền website"], ["Crawl-delay", "khoảng cách website yêu cầu, ghi trong robots.txt"], ["Bloom filter", "dãy bit trả lời “chắc chắn chưa” hoặc “có lẽ rồi”"], ["SimHash", "dấu vân tay mà hai văn bản gần giống sẽ ra gần giống"]],
+    remember: ["Song song theo **số host**, mỗi host một request.", "robots.txt cũng là một request: nghỉ rồi mới tải trang đầu.", "Bloom filter chỉ nhầm một chiều: bỏ sót, không tải trùng.", "Chuẩn hóa URL **trước** khi kiểm tra đã thấy.", "Hai tầng chống trùng: theo URL và theo nội dung.", "Giữ việc bằng hạn thuê, để máy chết không giữ mãi."],
+    qa: [
+      ["Chỉ có 1 host và 12 task thì sao?", "Mỗi lúc chỉ một task làm việc, 11 task còn lại chờ. Tốc độ bị chặn bởi khoảng nghỉ của host đó."],
+      ["Cần bao nhiêu bit cho 1 tỉ URL, sai 1%?", "Khoảng 9,6 bit mỗi URL, tức 9,6 tỉ bit, xấp xỉ 1,2 GB."],
+      ["Vì sao không tự đi theo redirect?", "Đích có thể ở host khác, bị robots cấm hoặc đã tải rồi. Đưa lại vào đầu quy trình thì mọi kiểm tra đều được làm."],
+      ["Đặt hạn thuê 1 giây thay vì 30 giây?", "Trang tải lâu tới 5 giây, nên host bị giao cho máy khác khi máy đầu còn đang tải. Hai request cùng vào một host, mất lịch sự."],
+      ["Tin tức tải lại mỗi giờ, trang giới thiệu mỗi tháng thì đổi gì?", "Thêm thời điểm tải lại cho từng URL, xếp hàng theo thời điểm đó, và rút ngắn hay kéo dài tùy trang có thay đổi không."],
+    ],
+  },
+};
+/* The player. SCENE (tools/book/scenes/*.js) is plain data: boards say where things stand, steps say what
+   changes and which messages travel. State is cumulative while consecutive steps stay on one board. */
+{
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+const md = (s) => esc(s).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
+const PARTS = [["Bài toán", "ink"], ["Cách nghĩ thông thường", "bad"], ["Thiết kế", "go"], ["Khi có sự cố", "warn"], ["Cần nhớ", "ok"]];
+const ICON = {
+  client: ["ink", "M4 5h16v11H4zM2 19h20"], phone: ["ink", "M7 2h10v20H7zM11 18.5h2"], user: ["ink", "M12 4a4 4 0 1 1 0 8 4 4 0 0 1 0-8zM4 21c0-5 4-6.500 8-6.500s8 1.500 8 6.500"],
+  lb: ["run", "M12 6v4M12 10L5 16M12 10l7 6M12 10v6M10 2h4v4h-4zM3 16h4v5H3zM10 16h4v5h-4zM17 16h4v5h-4z"], api: ["run", "M4 4h16v7H4zM4 13h16v7H4zM8 7.500h.01M8 16.500h.01M12 7.500h5M12 16.500h5"],
+  worker: ["run", "M12 8a4 4 0 1 1 0 8 4 4 0 0 1 0-8zM12 2v4M12 18v4M2 12h4M18 12h4M5 5l3 3M16 16l3 3M19 5l-3 3M8 16l-3 3"], search: ["run", "M10 4a6 6 0 1 1 0 12 6 6 0 0 1 0-12zM15 15l6 6"],
+  lock: ["run", "M6 11h12v9H6zM8 11V8a4 4 0 0 1 8 0v3"], clock: ["run", "M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18zM12 7v5l3 3"], chart: ["run", "M4 20V10M10 20V4M16 20v-8M3 20h18"],
+  db: ["data", "M4 6c0-4 16-4 16 0v12c0 4-16 4-16 0zM4 6c0 4 16 4 16 0M4 12c0 4 16 4 16 0"], cache: ["data", "M13 2L5 14h6l-1 8 8-12h-6z"], store: ["data", "M4 6h16l-2 14H6zM4 6c0-3 16-3 16 0"], file: ["data", "M6 3h8l4 4v14H6zM14 3v4h4"],
+  queue: ["queue", "M3 7h18v10H3zM9 7v10M15 7v10"], bell: ["queue", "M6 17V11a6 6 0 0 1 12 0v6zM4 17h16M10 20h4"], mail: ["queue", "M3 6h18v12H3zM3 6l9 7 9-7"],
+  cdn: ["out", "M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18zM3 12h18M12 3c5 5 5 13 0 18M12 3c-5 5-5 13 0 18"], ext: ["out", "M7 18h10a4 4 0 0 0 1-8 6 6 0 0 0-11-1 4.500 4.500 0 0 0 0 9z"], pin: ["out", "M12 21s7-7 7-12a7 7 0 0 0-14 0c0 5 7 12 7 12zM12 7a2 2 0 1 1 0 4 2 2 0 0 1 0-4z"], money: ["out", "M3 6h18v12H3zM12 9a3 3 0 1 1 0 6 3 3 0 0 1 0-6zM6 9v.01M18 15v.01"],
+};
+const icon = (k) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICON[k][1]}"/></svg>`;
+const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+/* ---- widgets: state object -> HTML ---- */
+const tone = (c) => c ? `t-${c}` : "";
+const head = (s) => s.title ? `<h4>${md(s.title)}</h4>` : "";
+const pair = (x) => Array.isArray(x) ? x : [x, x === "" ? "off" : "go"];
+const W = {
+  node: (s) => `<div class="node k-${ICON[s.k][0]} ${s.s ? "s-" + s.s : ""}">${icon(s.k)}<b>${esc(s.n)}</b>${s.sub ? `<small>${esc(s.sub)}</small>` : ""}${s.v ? `<span class="v">${esc(s.v)}</span>` : ""}${s.load !== undefined ? `<div class="load"><i style="width:${Math.min(100, s.load)}%"></i></div>` : ""}</div>`,
+  table: (s) => `<div class="box">${head(s)}<table>${s.cols ? `<tr>${s.cols.map((c) => `<th>${esc(c)}</th>`).join("")}</tr>` : ""}${s.rows.map((r, i) => `<tr class="${tone((s.hl || {})[i])}">${r.map((c) => `<td>${esc(String(c).length < 6 ? String(c).replace(/ /g, "\u00a0") : c)}</td>`).join("")}</tr>`).join("").replace(/ class=""/g, "")}</table></div>`,
+  bars: (s) => `<div class="box">${head(s)}${s.rows.map(([l, v, t, c]) => `<div class="bar ${tone(c || "go")}"><span>${esc(l)}</span><em>${esc(t)}</em><i style="--w:${Math.max(1, Math.min(100, v))}%"></i></div>`).join("")}</div>`,
+  cells: (s) => `<div class="box">${head(s)}${s.rows.map((r) => `<div class="cells">${r.l ? `<span>${esc(r.l)}</span>` : ""}${r.c.map(pair).map(([t, c]) => `<b class="${tone(c)}">${esc(t)}</b>`).join("")}</div>`).join("")}</div>`,
+  code: (s) => `<div class="box">${head(s)}<pre>${esc(s.t)}</pre></div>`,
+  note: (s) => `<div class="note ${tone(s.c || "go")}"><div>${md(s.t)}</div></div>`,
+  time: (s) => {
+    const at = (x) => (x - s.from) / (s.to - s.from) * 100, lanes = s.lanes || [""];
+    return `<div class="box">${head(s)}<div class="time">${lanes.map((l, i) => `<div class="lane ${l ? "named" : ""}">${l ? `<small>${esc(l)}</small>` : ""}${(s.spans || []).filter((x) => (x.lane || 0) === i).map((x) => `<div class="sp ${tone(x.c || "go")}" style="left:${at(x.a)}%;width:${at(x.b) - at(x.a)}%">${esc(x.t)}</div>`).join("")}${(s.marks || []).filter((x) => (x.lane || 0) === i).map((x) => `<div class="mk ${tone(x.c || "go")}" style="left:${at(x.at)}%">${esc(x.t)}</div>`).join("")}</div>`).join("")}<div class="ax">${(s.ticks || [s.from, s.to]).map((x) => `<span>${esc(x)}</span>`).join("")}</div></div></div>`;
+  },
+  ring: (s) => {
+    const p = (a, r) => [150 + r * Math.sin(a * Math.PI / 180), 125 - r * Math.cos(a * Math.PI / 180)];
+    const arc = ({ a, b, c }) => { const [x, y] = p(a, 88), [u, v] = p(b, 88); return `<path class="${tone(c || "go")}" d="M${x} ${y}A88 88 0 ${(b - a + 360) % 360 > 180 ? 1 : 0} 1 ${u} ${v}" fill="none" stroke="var(--c)" stroke-width="9" opacity=".45"/>`; };
+    return `<div class="box">${head(s)}<svg class="ring" viewBox="0 0 300 250"><circle cx="150" cy="125" r="88" fill="none" stroke="var(--line)" stroke-width="3"/>${(s.arcs || []).map(arc).join("")}${(s.nodes || []).map((n) => { const [x, y] = p(n.a, 88), [u, v] = p(n.a, 113); return `<g class="${tone(n.c || "go")}"><circle style="cx:${x}px;cy:${y}px" r="11" fill="var(--c)"/><text x="${u + 12 * Math.sin(n.a * Math.PI / 180)}" y="${v}" font-size="14">${esc(n.t)}</text></g>`; }).join("")}${(s.keys || []).map((k) => { const [x, y] = p(k.a, 88), [u, v] = p(k.a, 64); return `<g class="${tone(k.c || "ink")}"><rect x="${x - 5}" y="${y - 5}" width="10" height="10" fill="var(--c)" stroke="var(--bg)"/><text x="${u}" y="${v}" font-size="13">${esc(k.t)}</text></g>`; }).join("")}</svg></div>`;
+  },
+  map: (s) => {
+    const n = s.n || 0, g = [...Array(Math.max(0, n - 1))].map((_, i) => (i + 1) * 100 / n);
+    return `<div class="box">${head(s)}<svg class="map" viewBox="-1 -1 102 102">${(s.hl || []).map(([c, r, t]) => `<rect class="${tone(t || "go")}" x="${c * 100 / n}" y="${r * 100 / n}" width="${100 / n}" height="${100 / n}" fill="var(--c)" opacity=".22"/>`).join("")}<rect x="0" y="0" width="100" height="100" fill="none" stroke="var(--ink)" stroke-width=".7"/>${g.map((x) => `<path d="M${x} 0V100M0 ${x}H100" stroke="var(--line)" stroke-width=".4"/>`).join("")}${(s.rects || []).map(([x, y, w, h, c, t]) => `<g class="${tone(c || "off")}"><rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${c && c !== "off" ? "color-mix(in srgb, var(--c) 18%, transparent)" : "none"}" stroke="var(--c)" stroke-width=".6"/>${t ? `<text x="${x + w / 2}" y="${y + h / 2}" font-size="5">${esc(t)}</text>` : ""}</g>`).join("")}${(s.lines || []).map((l) => `<path class="${tone(l.c || "go")}" d="M${l.p.map((q) => q.join(" ")).join("L")}" fill="none" stroke="var(--c)" stroke-width="${l.w || 1.3}" stroke-linejoin="round" ${l.dash ? 'stroke-dasharray="3 2"' : ""}/>`).join("")}${(s.circles || []).map((c) => `<circle class="${tone(c.c || "go")}" style="cx:${c.x}px;cy:${c.y}px" r="${c.r}" fill="var(--c)" fill-opacity=".1" stroke="var(--c)" stroke-width=".7"/>`).join("")}${(s.pts || []).map((q) => `<g class="${tone(q.c || "ink")}"><circle style="cx:${q.x}px;cy:${q.y}px" r="${q.r || 2}" fill="var(--c)"/>${q.t ? `<text x="${Math.min(92, Math.max(8, q.x))}" y="${q.y < 8 ? q.y + 6 : q.y - 5}" font-size="5">${esc(q.t)}</text>` : ""}</g>`).join("")}</svg></div>`;
+  },
+  tree: (s) => {
+    const kids = (id) => s.nodes.filter((n) => (n.p ?? null) === id), pos = {}, wide = (n) => Math.max(26, String(n.t).length * 7.4 + 14);
+    let x = 0, deep = 0;
+    const walk = (n, d) => { deep = Math.max(deep, d); const k = kids(n.id); if (!k.length) { pos[n.id] = [x + wide(n) / 2, d]; x += wide(n) + 10; } else { const from = x; k.forEach((c) => walk(c, d + 1)); const mid = (pos[k[0].id][0] + pos[k[k.length - 1].id][0]) / 2; pos[n.id] = [Math.max(mid, from + wide(n) / 2), d]; x = Math.max(x, pos[n.id][0] + wide(n) / 2 + 10); } };
+    kids(null).forEach((n) => walk(n, 0));
+    const y = (d) => 16 + d * 48, w = Math.max(200, x);
+    return `<div class="box">${head(s)}<svg class="tree" viewBox="0 0 ${w} ${y(deep) + 16}" style="max-width:${w * 1.15}px">${s.nodes.filter((n) => n.p !== undefined && n.p !== null).map((n) => `<path class="${tone(n.c || "off")}" d="M${pos[n.p][0]} ${y(pos[n.p][1]) + 13}L${pos[n.id][0]} ${y(pos[n.id][1]) - 13}" stroke="var(--c)" stroke-width="${n.c && n.c !== "off" ? 2.5 : 1.3}"/>`).join("")}${s.nodes.map((n) => { const [a, d] = pos[n.id], v = wide(n); return `<g class="${tone(n.c || "off")}"><rect x="${a - v / 2}" y="${y(d) - 13}" width="${v}" height="26" rx="7" fill="${n.c && n.c !== "off" ? "color-mix(in srgb, var(--c) 20%, var(--bg))" : "var(--bg)"}" stroke="var(--c)" stroke-width="1.6"/><text x="${a}" y="${y(d)}" font-size="13">${esc(n.t)}</text></g>`; }).join("")}</svg></div>`;
+  },
+  line: (s) => {
+    const px = (i, n) => 4 + i * 192 / (n - 1), py = (v) => 92 - v / s.max * 84;
+    return `<div class="box">${head(s)}<svg viewBox="0 0 200 100"><path d="M4 6V92H198" fill="none" stroke="var(--ink)" stroke-width="1"/>${s.mark ? `<path class="t-bad" d="M4 ${py(s.mark.y)}H198" stroke="var(--c)" stroke-dasharray="4 3"/><text x="196" y="${py(s.mark.y) - 6}" font-size="7.5" style="text-anchor:end">${esc(s.mark.t)}</text>` : ""}${s.series.map((l) => `<path class="${tone(l.c || "go")}" d="M${l.pts.map((v, i) => `${px(i, l.pts.length)} ${py(v)}`).join("L")}" fill="none" stroke="var(--c)" stroke-width="2.2" stroke-linejoin="round"/>`).join("")}</svg><div class="cells">${s.series.filter((l) => l.t).map((l) => `<b class="${tone(l.c || "go")}">${esc(l.t)}</b>`).join("")}</div></div>`;
+  },
+};
+const draw = (s) => W[s.w || "node"](s);
+
+/* Replace only what differs, so that widths and positions can glide. */
+function morph(a, b) {
+  if (a.nodeType !== b.nodeType || a.nodeName !== b.nodeName) return a.replaceWith(b.cloneNode(true));
+  if (a.nodeType === 3) { if (a.data !== b.data) a.data = b.data; return; }
+  for (const { name } of [...a.attributes]) if (!b.hasAttribute(name)) a.removeAttribute(name);
+  for (const { name, value } of [...b.attributes]) if (a.getAttribute(name) !== value) a.setAttribute(name, value);
+  const x = [...a.childNodes], y = [...b.childNodes];
+  y.forEach((n, i) => x[i] ? morph(x[i], n) : a.append(n.cloneNode(true)));
+  x.slice(y.length).forEach((n) => n.remove());
+}
+
+/* ---- state of every step: before (when it opens) and after (all its messages delivered) ---- */
+const steps = SCENE.steps, frames = [];
+const patch = (state, set) => { const out = { ...state }; for (const [id, p] of Object.entries(set || {})) out[id] = { ...out[id], ...p }; return out; };
+steps.forEach((s, i) => {
+  const base = i && steps[i - 1].b === s.b && !s.reset ? frames[i - 1].after : SCENE.boards[s.b].items;
+  const before = patch(base, s.set);
+  let after = before;
+  for (const f of s.flows || []) after = patch(after, f.set);
+  frames.push({ before, after });
+});
+
+const standalone = document.body.classList.contains("solo");
+let at = 0, playing = false, frozen = false, board = null, els = {}, clock = 0, last = 0, live = null, handle = 0;
+const speed = () => Number($("speed").value);
+
+/* ---- layout: a grid as written on wide stages; on narrow ones each column becomes a row ---- */
+function place(name) {
+  const b = SCENE.boards[name], grid = $("grid"), narrow = $("stage").clientWidth < 620;
+  grid.innerHTML = "";
+  els = {};
+  grid.style.gridTemplateColumns = `repeat(${narrow ? 12 : b.cols}, minmax(0, 1fr))`;
+  grid.style.gap = narrow ? "38px 10px" : b.cols > 5 ? "34px 40px" : "";
+  const all = Object.entries(b.items);
+  for (const [id, s] of all) {
+    const e = document.createElement("div");
+    e.className = "it";
+    e.innerHTML = draw(s);
+    if (!narrow) { const [c, r, cs = 1, rs = 1] = s.at; e.style.gridArea = `${r} / ${c} / span ${rs} / span ${cs}`; }
+    els[id] = e;
+    grid.append(e);
+  }
+  if (!narrow) return;
+  let row = 1;
+  for (let c = 1; c <= b.cols; c++) {
+    const here = all.filter(([, s]) => s.at[0] === c).sort((x, y) => x[1].at[1] - y[1].at[1]);
+    const nodes = here.filter(([, s]) => !s.w);
+    // Neighbours that talk to each other need room for the line: two stand apart, three stand in a column.
+    const ids = nodes.map(([id]) => id), talk = steps.some((s) => s.b === name && (s.flows || []).some((f) => f.f !== f.to && ids.includes(f.f) && ids.includes(f.to)));
+    const per = talk && nodes.length > 2 ? 1 : 3;
+    for (let i = 0; i < nodes.length; i += per) {
+      const few = nodes.slice(i, i + per), span = few.length === 1 ? 6 : talk ? 5 : 12 / few.length;
+      few.forEach(([id], k) => { els[id].style.gridArea = `${row} / ${few.length === 1 ? 4 : talk ? 1 + k * 7 : 1 + k * span} / span 1 / span ${span}`; });
+      row++;
+    }
+    for (const [id] of here.filter(([, s]) => s.w)) els[id].style.gridArea = `${row++} / 1 / span 1 / span 12`;
+  }
+}
+function fill(state) {
+  for (const [id, e] of Object.entries(els)) {
+    const s = state[id], html = draw(s);
+    if (e.dataset.html !== html) { e.dataset.html = html; const t = document.createElement("template"); t.innerHTML = html; morph(e.firstElementChild, t.content.firstElementChild); }
+    e.classList.toggle("gone", !!s.hide);
+  }
+}
+/* Give everything the height of its tallest state, so that nothing jumps between steps. */
+function measure() {
+  const say = $("say"), flow = $("flow");
+  say.style.minHeight = flow.style.minHeight = $("stage").style.minHeight = "";
+  let hs = 0, hf = 0, hg = 0;
+  const need = {};
+  for (const [name] of Object.entries(SCENE.boards)) {
+    place(name);
+    const high = {};
+    steps.forEach((s, i) => {
+      if (s.b !== name) return;
+      for (const st of [frames[i].before, frames[i].after]) { fill(st); for (const id in els) high[id] = Math.max(high[id] || 0, els[id].firstElementChild.offsetHeight); }
+    });
+    need[name] = high;
+    for (const id in els) els[id].style.minHeight = high[id] + "px";
+    hg = Math.max(hg, $("grid").scrollHeight);
+  }
+  steps.forEach((s, i) => { words(i); hs = Math.max(hs, say.offsetHeight); hf = Math.max(hf, flow.offsetHeight); });
+  say.style.minHeight = hs + "px";
+  flow.style.minHeight = hf + "px";
+  if ($("stage").clientWidth >= 620) $("stage").style.minHeight = Math.min(430, hg + 52) + "px";
+  measure.need = need;
+  board = null;
+}
+
+/* ---- wires ---- */
+const box = (id) => { const g = $("stage").getBoundingClientRect(), r = els[id].firstElementChild.getBoundingClientRect(); return { x: r.left - g.left, y: r.top - g.top, w: r.width, h: r.height }; };
+const mid = (r) => [r.x + r.w / 2, r.y + r.h / 2];
+function clip(r, [tx, ty], gap, [ox, oy]) {
+  const [mx, my] = mid(r), cx = mx + ox, cy = my + oy, dx = tx - cx, dy = ty - cy;
+  const kx = dx ? ((dx > 0 ? r.x + r.w : r.x) - cx) / dx : Infinity, ky = dy ? ((dy > 0 ? r.y + r.h : r.y) - cy) / dy : Infinity;
+  const k = Math.min(kx, ky), len = Math.hypot(dx, dy) || 1;
+  return [cx + dx * k + dx / len * gap, cy + dy * k + dy / len * gap];
+}
+function route(from, to, off, state) {
+  const a = box(from), b = box(to), [ax, ay] = mid(a), [bx, by] = mid(b), len = Math.hypot(bx - ax, by - ay) || 1;
+  if (from === to) return { d: `M${a.x + 14} ${a.y - 2}Q${ax} ${a.y - 26} ${a.x + a.w - 14} ${a.y - 2}`, self: true };
+  const nx = -(by - ay) / len, ny = (bx - ax) / len, S = $("stage");
+  const others = Object.keys(els).filter((id) => id !== from && id !== to && !state[id].hide).map(box);
+  // Bend around the middle of the gap, not of the centres: a wide panel would otherwise swallow the bend.
+  const u = clip(a, [bx, by], 0, [0, 0]), v = clip(b, [ax, ay], 0, [0, 0]), hx = (u[0] + v[0]) / 2, hy = (u[1] + v[1]) / 2;
+  let best = null;
+  for (const bend of [0, 45, -45, 90, -90, 140, -140, 200, -200]) {
+    const c = [hx + nx * (off + bend * 2), hy + ny * (off + bend * 2)], sh = [nx * off, ny * off];
+    const p = clip(a, c, 3, sh), q = clip(b, c, 7, sh);
+    let cost = Math.abs(bend) / 60;
+    for (let i = 1; i < 20; i++) {
+      const t = i / 20, x = (1 - t) ** 2 * p[0] + 2 * t * (1 - t) * c[0] + t * t * q[0], y = (1 - t) ** 2 * p[1] + 2 * t * (1 - t) * c[1] + t * t * q[1];
+      if (others.some((r) => x > r.x - 5 && x < r.x + r.w + 5 && y > r.y - 5 && y < r.y + r.h + 5)) cost += 3;
+      if (x < 4 || y < 4 || x > S.clientWidth - 4 || y > S.clientHeight - 4) cost += 4;
+    }
+    if (!best || cost < best.cost) best = { cost, d: `M${p}Q${c} ${q}`, c, q };
+  }
+  const g = Math.atan2(best.q[1] - best.c[1], best.q[0] - best.c[0]), w = (s) => `${best.q[0] - Math.cos(g + s) * 11} ${best.q[1] - Math.sin(g + s) * 11}`;
+  best.head = `M${w(.5)}L${best.q}L${w(-.5)}`;
+  return best;
+}
+
+function words(i) {
+  const s = steps[i], name = (id) => (!frames[i].after[id].w && frames[i].after[id].n) || frames[i].after[id].title || SCENE.boards[s.b].items[id].label || id;
+  $("say").children[0].textContent = s.h;
+  $("say").children[1].innerHTML = md(s.t);
+  $("flow").innerHTML = (s.flows || []).map((f, k) => `<li data-n="${k + 1}" class="t-${f.c || "go"}"><b>${esc(name(f.f))}${f.f === f.to ? "" : ` → ${esc(name(f.to))}`}${f.m ? `: ${esc(f.m)}` : ""}</b>${md(f.note || "")}</li>`).join("") || `<li class="none">Bước này không có dữ liệu di chuyển.</li>`;
+}
+
+/* ---- one step ---- */
+const DUR = 1250, GAP = 260;
+function open(i) {
+  const s = steps[i], f = frames[i];
+  const fresh = board !== s.b;
+  if (fresh) { place(s.b); for (const id in els) els[id].style.minHeight = measure.need[s.b][id] + "px"; board = s.b; }
+  fill(f.before);
+  words(i);
+  const used = new Set((s.flows || []).flatMap((x) => [x.f, x.to, ...Object.keys(x.set || {})]).concat(Object.keys(s.set || {}), s.keep || []));
+  for (const id in els) els[id].classList.toggle("dim", !!(s.flows || []).length && !used.has(id));
+  const active = new Set((s.flows || []).flatMap((x) => [x.f, x.to]));
+  document.querySelectorAll(".comps dl > div").forEach((e, k) => e.classList.toggle("on", SCENE.comps[k].on.some((id) => active.has(id))));
+  live = { i, flows: [], end: 0 };
+  let t = 200, start = 0;
+  (s.flows || []).forEach((x, k) => { if (!(x.w && k)) start = t; live.flows.push({ ...x, start, stop: start + DUR + (x.n > 1 ? 350 : 0), state: 0 }); t = Math.max(t, live.flows[k].stop + GAP); });
+  live.end = t;
+  wire();
+  clock = calm ? live.end + 1 : 0;
+  $("stage").setAttribute("aria-label", `${s.h}. ${s.t} ` + (s.flows || []).map((x, k) => `${k + 1}. ${$("flow").children[k].textContent}`).join(" "));
+  tick(performance.now(), true);
+}
+function wire() {
+  const svg = document.querySelector(".wires"), over = $("over"), state = frames[live.i].after;
+  svg.innerHTML = over.innerHTML = "";
+  const groups = {};
+  live.flows.forEach((x) => { (groups[[x.f, x.to].sort().join("|")] ||= []).push(x); });
+  live.flows.forEach((x, k) => {
+    const g = groups[[x.f, x.to].sort().join("|")], j = g.indexOf(x), off = (j - (g.length - 1) / 2) * 25 * (x.f < x.to ? 1 : -1);
+    const r = route(x.f, x.to, off, state), e = document.createElementNS("http://www.w3.org/2000/svg", "g");
+    e.innerHTML = `<path d="${r.d}"/><path class="head" d="${r.head || ""}"/>`;
+    e.setAttribute("class", `t-${x.c || "go"}${x.x ? " cut" : ""}`);
+    svg.append(e);
+    x.g = e; x.path = e.firstChild; x.len = x.path.getTotalLength(); x.state = 0;
+    const m = x.path.getPointAtLength(x.len * (r.self ? .9 : g.length > 1 && !x.x ? .36 + .28 * (j / (g.length - 1)) : .5));
+    x.num = Object.assign(document.createElement("div"), { className: `num t-${x.c || "go"}`, textContent: k + 1 });
+    x.num.style.transform = `translate(${m.x - 11}px, ${m.y - 11}px)`;
+    x.num.style.visibility = "hidden";
+    over.append(x.num);
+    x.pk = [...Array(Math.min(9, x.n || 1))].map((_, q) => { const p = document.createElement("span"); p.className = `pk t-${x.c || "go"}${q || !x.m ? " dot" : ""}`; if (!q && x.m) p.textContent = x.m; p.style.visibility = "hidden"; over.append(p); return p; });
+  });
+}
+const ease = (t) => t < .5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2;
+function move() {
+  const s = $("stage"), W = s.clientWidth;
+  let changed = false;
+  live.flows.forEach((x, k) => {
+    const li = $("flow").children[k];
+    if (clock >= x.start && !x.state) { x.state = 1; x.g.classList.add("run"); }
+    const running = clock >= x.start && clock < x.stop;
+    li.className = `t-${x.c || "go"} ${running ? "on" : clock >= x.stop ? "done" : ""}`;
+    x.pk.forEach((p, q) => {
+      const t = (clock - x.start - q * 90) / DUR, stopAt = x.x ? .55 : 1;
+      const on = x.x ? t > 0 && clock < live.end - GAP + 400 && !(clock >= live.end) : t > 0 && t < 1;
+      p.style.visibility = on || (x.x && t > 0 && !q) ? "visible" : "hidden";
+      if (p.style.visibility === "hidden") return;
+      const e = Math.min(ease(Math.min(1, t)), stopAt), pt = x.path.getPointAtLength(x.len * e);
+      if (x.x && e >= stopAt && !q) { p.classList.add("x"); p.classList.remove("dot"); if (!p.dataset.x) { p.dataset.x = 1; p.textContent = `✕ ${x.m || ""}`; } }
+      const w = p.offsetWidth, h = p.offsetHeight;
+      p.style.transform = `translate(${Math.max(4, Math.min(W - w - 4, pt.x - w / 2))}px, ${pt.y - h / 2}px)`;
+    });
+    if (clock >= x.stop && x.state < 2) {
+      x.state = 2; changed = true;
+      if (!x.x) x.num.style.visibility = "visible";
+      if (!x.x && clock < x.stop + 200) { const e = els[x.to]; e.classList.remove("hit"); void e.offsetWidth; e.classList.add("hit"); }
+    }
+  });
+  if (changed) { let st = frames[live.i].before; live.flows.forEach((x) => { if (x.state === 2) st = patch(st, x.set); }); fill(st); }
+}
+function wait() {
+  const s = steps[at], n = (s.h + s.t).length * 42 + (s.flows || []).reduce((a, f) => a + (f.note || "").length * 18, 0);
+  return Math.max(live.end + 900, 1300 + n);
+}
+function tick(now, once) {
+  cancelAnimationFrame(handle);
+  const dt = Math.min(60, now - last);
+  last = now;
+  if (!frozen && !once) clock += dt * speed();
+  move();
+  if (playing && clock >= wait()) { if (at < steps.length - 1) return show(at + 1); playing = false; button(); }
+  if (!frozen && (playing || clock < live.end + 500)) handle = requestAnimationFrame((t) => tick(t));
+}
+const GO = { play: ["Phát", "M7 4v16l13-8z"], pause: ["Tạm dừng", "M6 4h4v16H6zM14 4h4v16h-4z"] };
+function button() { const [l, d] = GO[playing ? "pause" : "play"]; $("go").innerHTML = `<svg viewBox="0 0 24 24"><path d="${d}"/></svg>`; $("go").setAttribute("aria-label", l); $("say").setAttribute("aria-live", playing ? "off" : "polite"); }
+function show(i) {
+  at = Math.max(0, Math.min(steps.length - 1, i));
+  frozen = false;
+  open(at);
+  const s = steps[at];
+  [...$("parts").children].forEach((b, k) => { if (k === s.p) { b.setAttribute("aria-current", "step"); const n = $("parts"); if (b.offsetLeft < n.scrollLeft || b.offsetLeft + b.offsetWidth > n.scrollLeft + n.clientWidth) n.scrollLeft = b.offsetLeft - 20; } else b.removeAttribute("aria-current"); });
+  $("seek").value = at;
+  $("seek").setAttribute("aria-valuetext", `Bước ${at + 1}: ${s.h}`);
+  $("count").textContent = `${at + 1}/${steps.length}`;
+  button();
+  last = performance.now();
+  handle = requestAnimationFrame((t) => tick(t));
+}
+const step = (d) => { playing = false; show(at + d); };
+function toggle() {
+  if (playing) { playing = false; frozen = true; return button(); }
+  playing = true;
+  if (at === steps.length - 1 && clock >= live.end) return show(0);
+  frozen = false; button(); last = performance.now(); tick(last);
+}
+
+$("parts").innerHTML = PARTS.map(([p, c]) => `<button style="--pc:var(--${c})">${p}</button>`).join("");
+[...$("parts").children].forEach((b, k) => { b.onclick = () => { playing = false; show(steps.findIndex((s) => s.p === k)); }; });
+document.querySelector(".comps dl").innerHTML = SCENE.comps.map((c) => `<div class="k-${ICON[c.k][0]}">${icon(c.k)}<dt>${esc(c.n)}</dt><dd>${md(c.role)}</dd><dd>${md(c.miss)}</dd></div>`).join("");
+$("seek").max = steps.length - 1;
+$("go").onclick = toggle;
+$("first").onclick = () => { playing = false; show(0); };
+$("prev").onclick = () => step(-1);
+$("next").onclick = () => step(1);
+$("redo").onclick = () => step(0);
+$("seek").oninput = () => { playing = false; show(Number($("seek").value)); };
+document.addEventListener("keydown", (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey || e.target.matches("select, input") || !(standalone || e.target.closest("#player"))) return;
+  if (e.key === "ArrowRight") step(1);
+  else if (e.key === "ArrowLeft") step(-1);
+  else if (e.key === " " && !e.target.matches("button, a, summary")) { e.preventDefault(); toggle(); }
+});
+playing = standalone && !calm;
+measure();
+show(0);
+let wide = $("stage").clientWidth;
+const again = () => { measure(); const c = clock; show(at); if (c > live.end) clock = live.end + 1; };
+const sized = new ResizeObserver(() => { if ($("stage").clientWidth !== wide) { wide = $("stage").clientWidth; again(); } });
+sized.observe($("stage"));
+document.fonts?.ready.then(again);
+window.player = { show(i) { playing = false; show(i); }, finish() { clock = live.end + 1; tick(performance.now(), true); }, get steps() { return steps; } };
+}
+</script>
+</body>
+</html>

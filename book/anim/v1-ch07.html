@@ -1,0 +1,632 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Unique ID generator: hoạt hình</title>
+<meta name="claude:search" content="Step-by-step animation in Vietnamese of distributed unique ID generation: Snowflake IDs built from time, worker number and a counter. Shows why SERIAL, one ticket database and random UUIDs fall short, how worker IDs are leased, and what happens when a clock runs backwards.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;600;700;800&display=swap">
+<style>
+/* Shared by the animation pages and the book: tokens first, then the player. */
+:root { color-scheme: light dark; --bg: light-dark(#ffffff, #0e1116); --ink: light-dark(#0c0f14, #eef1f6); --soft: light-dark(#4d5562, #a7afbd); --line: light-dark(#c9ced6, #3a424f); --pane: light-dark(#f1f3f6, #181d25); --go: light-dark(#0a5cff, #6ea2ff); --ok: light-dark(#00794a, #3ecf8e); --bad: light-dark(#d81e17, #ff7a72); --warn: light-dark(#9a5b00, #ffb938); --alt: light-dark(#7430d9, #bd93ff); --c: var(--go); }
+:root[data-theme=light] { color-scheme: light; }
+:root[data-theme=dark] { color-scheme: dark; }
+* { box-sizing: border-box; min-width: 0; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.55 "Be Vietnam Pro", system-ui, "Segoe UI", sans-serif; overflow-x: clip; }
+button, select, input { font: inherit; color: inherit; }
+button { cursor: pointer; }
+a { color: var(--go); }
+:focus-visible { outline: 3px solid var(--go); outline-offset: 2px; }
+code { font: .9em ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace; background: var(--pane); padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
+.wrap { max-width: 1240px; margin: 0 auto; padding: 0 clamp(16px, 3vw, 32px); }
+.t-go { --c: var(--go); } .t-ok { --c: var(--ok); } .t-bad { --c: var(--bad); } .t-warn { --c: var(--warn); } .t-alt { --c: var(--alt); } .t-off { --c: var(--line); } .t-ink { --c: var(--ink); }
+
+.top { padding-block: 14px 8px; }
+.top a { display: inline-block; padding: 8px 0; margin-right: 20px; font-size: 15px; }
+.top h1 { font-size: clamp(26px, 4vw, 42px); line-height: 1.1; font-weight: 800; margin: 2px 0 0; letter-spacing: -.02em; text-wrap: balance; }
+
+#parts { display: flex; overflow-x: auto; border-bottom: 1px solid var(--line); }
+#parts button { flex: 1 0 auto; min-height: 44px; padding: 6px 12px; background: none; border: 0; border-bottom: 4px solid transparent; color: var(--soft); white-space: nowrap; }
+#parts button[aria-current] { color: var(--ink); font-weight: 600; border-color: var(--pc, var(--go)); }
+#parts button:focus-visible { outline-offset: -4px; }
+#say { padding: 16px 0 10px; }
+#say h2 { font-size: clamp(19px, 2.2vw, 24px); line-height: 1.25; font-weight: 700; margin: 0 0 4px; text-wrap: balance; }
+#say p { margin: 0; max-width: 84ch; }
+
+.show { display: grid; grid-template-columns: minmax(0, 1fr) 290px; gap: 20px; align-items: stretch; }
+#stage { position: relative; background: var(--pane); border-radius: 14px; padding: 26px 22px; }
+#grid { display: grid; gap: 34px 58px; align-items: center; align-content: center; height: 100%; position: relative; z-index: 1; }
+#stage svg.wires { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.wires path { fill: none; stroke: var(--line); stroke-width: 1.5; stroke-dasharray: 4 5; }
+.wires .run path { stroke: var(--c); stroke-width: 3; stroke-dasharray: none; }
+.wires .run.cut path:first-child { stroke-dasharray: 7 6; }
+.wires path.head { display: none; }
+.wires .run path.head { display: block; stroke-linejoin: round; stroke-linecap: round; }
+#over { position: absolute; inset: 0; pointer-events: none; z-index: 2; overflow: clip; border-radius: 14px; }
+.pk { position: absolute; left: 0; top: 0; display: block; background: var(--c); color: var(--bg); font-size: 13px; line-height: 1.25; font-weight: 600; padding: 4px 9px; border-radius: 99px; white-space: nowrap; box-shadow: 0 2px 8px rgb(0 0 0 / .25); }
+.pk.dot { width: 13px; height: 13px; padding: 0; }
+.pk.x { background: var(--bad); }
+.num { position: absolute; left: 0; top: 0; width: 22px; height: 22px; border-radius: 50%; background: var(--bg); border: 2px solid var(--c); color: var(--c); font-size: 13px; font-weight: 700; display: grid; place-items: center; line-height: 1; }
+
+.it { transition: opacity .3s; }
+.it.gone { opacity: 0 !important; visibility: hidden; }
+.it.dim { opacity: .42; }
+.it.dim:has(> .note), .it.dim.note { opacity: 1; }
+.it.hit > * { animation: hit .45s; }
+@keyframes hit { 40% { transform: scale(1.05); box-shadow: 0 0 0 5px color-mix(in srgb, var(--c) 35%, transparent); } }
+.node { background: var(--bg); border: 2px solid var(--ink); border-radius: 10px; padding: 9px 10px; text-align: center; transition: border-color .3s, background .3s; margin: 0 auto; max-width: 190px; min-height: inherit; }
+.node svg { width: 28px; height: 28px; display: block; margin: 0 auto 3px; fill: none; stroke: var(--k); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.node b { display: block; font-size: 14px; line-height: 1.25; font-weight: 700; overflow-wrap: break-word; }
+.node small { display: block; font-size: 13px; line-height: 1.3; color: var(--soft); overflow-wrap: break-word; }
+.node .v { display: inline-block; margin-top: 5px; font-size: 13px; line-height: 1.3; font-weight: 600; color: var(--c); font-variant-numeric: tabular-nums; }
+.node .load { height: 6px; border-radius: 3px; background: var(--pane); margin-top: 6px; overflow: hidden; }
+.node .load i { display: block; height: 100%; background: var(--c); transition: width .5s, background .3s; }
+.node.s-hot { border-color: var(--bad); --c: var(--bad); background: color-mix(in srgb, var(--bad) 9%, var(--bg)); }
+.node.s-good { border-color: var(--ok); --c: var(--ok); }
+.node.s-warn { border-color: var(--warn); --c: var(--warn); }
+.node.s-down { border-style: dashed; border-color: var(--bad); --c: var(--bad); background: repeating-linear-gradient(45deg, var(--bg) 0 8px, color-mix(in srgb, var(--bad) 14%, var(--bg)) 8px 16px); }
+.node.s-off { border-style: dashed; border-color: var(--line); color: var(--soft); }
+.k-ink { --k: var(--ink); } .k-run { --k: var(--go); } .k-data { --k: var(--alt); } .k-queue { --k: var(--warn); } .k-out { --k: var(--ok); }
+
+.box { background: var(--bg); border: 1.5px solid var(--line); border-radius: 10px; padding: 10px 12px; font-size: 13.5px; line-height: 1.4; min-height: inherit; }
+.box h4 { margin: 0 0 7px; font-size: 14px; line-height: 1.25; font-weight: 700; }
+.box table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+.box th { text-align: left; font-weight: 600; color: var(--soft); padding: 2px 8px 4px 0; font-size: 13px; }
+.box td { padding: 4px 8px 4px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; transition: background .3s; }
+.box tr[class] td { background: color-mix(in srgb, var(--c) 15%, transparent); font-weight: 600; }
+.box tr.t-off td { background: none; color: var(--soft); text-decoration: line-through; font-weight: 400; }
+.box .bar { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 1px 8px; margin-top: 6px; }
+.box .bar em { font-style: normal; font-weight: 700; color: var(--c); font-variant-numeric: tabular-nums; }
+.box .bar i { grid-column: 1 / -1; height: 9px; border-radius: 5px; background: var(--pane); overflow: hidden; }
+.box .bar i::before { content: ""; display: block; height: 100%; width: var(--w); background: var(--c); border-radius: 5px; transition: width .6s; }
+.box .cells { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 5px; }
+.box .cells > span { flex-basis: 100%; color: var(--soft); font-size: 13px; }
+.box .cells b { min-width: 28px; min-height: 28px; padding: 3px 7px; border-radius: 6px; border: 1.5px solid var(--c); background: color-mix(in srgb, var(--c) 16%, var(--bg)); font-weight: 600; font-size: 13px; display: grid; place-items: center; text-align: center; font-variant-numeric: tabular-nums; transition: background .3s, border-color .3s; }
+.box .cells b.t-off { background: none; border-style: dashed; color: var(--soft); }
+.box pre { margin: 0; white-space: pre-wrap; font: 13px/1.5 ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace; overflow-wrap: anywhere; }
+.box svg { display: block; width: 100%; height: auto; margin: 0 auto; overflow: visible; }
+.box svg.ring { max-width: 300px; } .box svg.map { max-width: 330px; } .box svg.tree { max-height: 330px; }
+.box svg text { fill: var(--ink); text-anchor: middle; dominant-baseline: central; font-weight: 600; }
+.box svg circle, .box svg rect { transition: cx .6s, cy .6s, r .4s, fill .3s, stroke .3s; }
+.note { background: var(--c); color: var(--bg); border-radius: 10px; padding: 14px 16px; font-weight: 600; font-size: 15px; line-height: 1.4; min-height: inherit; display: grid; align-content: center; }
+.note code { background: none; color: inherit; padding: 0; }
+.time { position: relative; margin-top: 4px; }
+.time .lane { position: relative; height: 34px; border-top: 1px solid var(--line); }
+.time .lane > small { position: absolute; left: 0; top: 1px; font-size: 13px; color: var(--soft); }
+.time .lane.named { height: 52px; } .time .lane.named .sp, .time .lane.named .mk { top: 22px; }
+.time .sp { position: absolute; top: 4px; height: 26px; border-radius: 6px; background: color-mix(in srgb, var(--c) 20%, var(--bg)); border: 1.5px solid var(--c); font-size: 13px; line-height: 22px; font-weight: 600; text-align: center; white-space: nowrap; overflow: hidden; transition: left .5s, width .5s; }
+.time .mk { position: absolute; top: 7px; width: 20px; height: 20px; margin-left: -10px; border-radius: 50%; background: var(--c); color: var(--bg); font-size: 12px; line-height: 20px; text-align: center; font-weight: 700; transition: left .5s; z-index: 1; }
+.time .ax { display: flex; justify-content: space-between; border-top: 1.5px solid var(--ink); font-size: 13px; color: var(--soft); padding-top: 2px; font-variant-numeric: tabular-nums; }
+
+#flow { list-style: none; margin: 0; padding: 0; font-size: 14.5px; line-height: 1.42; }
+#flow li { position: relative; padding: 7px 8px 7px 36px; border-radius: 8px; color: var(--soft); transition: background .3s; }
+#flow li::before { content: attr(data-n); position: absolute; left: 6px; top: 7px; width: 22px; height: 22px; border-radius: 50%; border: 2px solid var(--line); font-size: 13px; font-weight: 700; display: grid; place-items: center; line-height: 1; box-sizing: border-box; }
+#flow li > b:first-child { display: block; font-weight: 600; }
+#flow li.done, #flow li.on { color: var(--ink); }
+#flow li.done::before, #flow li.on::before { border-color: var(--c); color: var(--c); }
+#flow li.on { background: color-mix(in srgb, var(--c) 13%, transparent); }
+#flow li.on::before { background: var(--c); color: var(--bg); }
+#flow .none { padding-left: 8px; } #flow .none::before { display: none; }
+
+#play { position: sticky; bottom: 0; z-index: 4; background: var(--bg); border-top: 1px solid var(--line); margin-top: 14px; }
+#play .wrap { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 4px 16px; align-items: center; padding-block: 8px; }
+.keys { display: flex; gap: 6px; }
+#play button, #play select { min-height: 44px; min-width: 44px; border: 1px solid var(--line); border-radius: 9px; background: var(--pane); padding: 0 10px; }
+#play svg { width: 20px; height: 20px; fill: currentColor; display: block; margin: auto; }
+#play #go { background: var(--ink); border-color: var(--ink); color: var(--bg); min-width: 62px; }
+#seek { width: 100%; height: 32px; accent-color: var(--go); margin: 0; }
+#count { font-size: 14px; color: var(--soft); font-variant-numeric: tabular-nums; white-space: nowrap; margin-right: 10px; }
+
+.comps { padding-block: 30px 48px; }
+.comps h2 { font-size: 24px; line-height: 1.2; font-weight: 800; margin: 0 0 4px; }
+.comps > p { margin: 0 0 14px; color: var(--soft); }
+.comps dl { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); gap: 0 32px; margin: 0; }
+.comps dl > div { display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 0 12px; padding: 13px 0; border-top: 1px solid var(--line); align-content: start; }
+.comps svg { width: 32px; height: 32px; grid-row: span 3; fill: none; stroke: var(--k); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.comps dt { font-weight: 700; } .comps dd { margin: 0; font-size: 15px; }
+.comps dd + dd { color: var(--soft); }
+.comps .on dt { color: var(--go); } .comps .on { border-top: 2px solid var(--go); padding-top: 12px; }
+
+@media (max-width: 900px) {
+  .show { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  #stage { padding: 34px 12px 18px; margin-inline: calc(-1 * clamp(0px, 3vw, 8px)); }
+  #parts button { padding: 6px 10px; font-size: 15px; }
+}
+@media (max-width: 640px) {
+  .node { padding: 7px 5px; } .node b { font-size: 13px; } .node svg { width: 24px; height: 24px; }
+  #play .wrap { grid-template-columns: minmax(0, 1fr) auto; }
+  #seek { grid-column: 1; grid-row: 1; } #count { grid-column: 2; grid-row: 1; margin: 0; }
+  #play .right { display: contents; }
+}
+@media (prefers-reduced-motion: reduce) { *, *::before { transition: none !important; animation: none !important; } }
+</style>
+</head>
+<body class="solo">
+<header class="wrap top"><a href="../v1-ch07.html">← Chương trong sách</a><a href="../index.html">Mục lục</a><h1>Sinh ID duy nhất</h1></header>
+<section id="player" aria-label="Hoạt hình từng bước">
+<div class="wrap">
+<nav id="parts" aria-label="Các phần"></nav>
+<div id="say" aria-live="polite"><h2></h2><p></p></div>
+<div class="show">
+  <div id="stage" role="img"><svg class="wires" aria-hidden="true"></svg><div id="grid"></div><div id="over" aria-hidden="true"></div></div>
+  <ol id="flow" aria-label="Luồng dữ liệu của bước này"></ol>
+</div>
+</div>
+<div id="play"><div class="wrap">
+  <div class="keys">
+    <button id="first" aria-label="Về đầu"><svg viewBox="0 0 24 24"><path d="M5 5h3v14H5zM20 5v14L9 12z"/></svg></button>
+    <button id="prev" aria-label="Bước trước"><svg viewBox="0 0 24 24"><path d="M17 5v14L6 12z"/></svg></button>
+    <button id="go" aria-label="Phát"></button>
+    <button id="next" aria-label="Bước sau"><svg viewBox="0 0 24 24"><path d="M7 5v14l11-7z"/></svg></button>
+    <button id="redo" aria-label="Chạy lại bước này"><svg viewBox="0 0 24 24"><path d="M12 5V1L6 6l6 5V7a5 5 0 1 1-5 5H5a7 7 0 1 0 7-7z"/></svg></button>
+  </div>
+  <input id="seek" type="range" min="0" value="0" aria-label="Kéo tới bước">
+  <div class="right"><span id="count"></span>
+  <select id="speed" aria-label="Tốc độ"><option value="0.6">0.6×</option><option value="1" selected>1×</option><option value="1.5">1.5×</option><option value="2.5">2.5×</option></select></div>
+</div></div>
+<div class="wrap comps"><h2>Ai làm việc gì</h2><p>Thành phần đang tham gia bước trên màn hình được tô màu.</p><dl></dl></div>
+</section>
+<script>
+const SCENE = {
+  id: "v1-ch07", vol: 1, ch: 7, title: "Unique ID generator", vi: "Sinh ID duy nhất", folder: "vol1/ch07-unique-id-generator",
+  one: "Mỗi máy tự ghép ID từ **giờ hiện tại, số hiệu của mình và một bộ đếm**, nên không cần hỏi ai mà vẫn không trùng.",
+  search: "Step-by-step animation in Vietnamese of distributed unique ID generation: Snowflake IDs built from time, worker number and a counter. Shows why SERIAL, one ticket database and random UUIDs fall short, how worker IDs are leased, and what happens when a clock runs backwards.",
+  comps: [
+    { n: "nginx", k: "lb", on: ["ng"], role: "Chia request cho các replica; gặp 503 thì **thử replica khác**.", miss: "Thiếu nó: một replica tự ngừng cấp là người dùng thấy lỗi ngay." },
+    { n: "idgen", k: "api", on: ["i1", "i2", "i3", "r", "ck"], role: "Tự sinh ID trong RAM: giữ ms đã cấp gần nhất, bộ đếm và số worker đang thuê.", miss: "Thiếu nó: mỗi ID lại là một lần hỏi database." },
+    { n: "PostgreSQL", k: "db", on: ["pg", "db"], role: "Cho thuê số worker có thời hạn và cấp khối số cho cách segment. **Không nằm trên đường cấp** Snowflake.", miss: "Thiếu nó: hai máy có thể tự nhận cùng một số worker và sinh ID trùng." },
+    { n: "Một DB cấp mọi số", k: "db", on: ["t"], role: "Cách ticket: một sequence cấp từng ID, tăng tuyệt đối.", miss: "Có nó mà chết thì không ai tạo được bản ghi nào." },
+    { n: "Các shard và server", k: "api", on: ["a", "s1", "s2", "d0", "d1", "d2", "p1", "p2", "p3", "w"], role: "Phía cần ID: tạo đơn hàng, ghi bản ghi mới.", miss: "Chỉ có một máy thì `SERIAL` là đủ, không cần chương này." },
+  ],
+  boards: {
+    solo: { cols: 3, items: {
+      a: { k: "api", at: [1, 1], n: "Server" }, d0: { k: "db", at: [2, 1], n: "Database", sub: "id SERIAL", v: "số kế tiếp: 7" },
+      o: { w: "cells", at: [3, 1], title: "Bảng orders", rows: [{ l: "id đã cấp", c: ["5", "6", ""] }] },
+      q: { w: "note", at: [3, 2], t: "Nhiều máy cùng tạo thì cần: **không trùng, vừa 64 bit, tăng theo thời gian, nhanh và không có điểm chết**.", hide: true },
+    } },
+    shard: { cols: 3, items: {
+      s1: { k: "api", at: [1, 1], n: "Server A" }, s2: { k: "api", at: [1, 2], n: "Server B" },
+      d1: { k: "db", at: [2, 1], n: "Shard 1", v: "số kế tiếp: 7" }, d2: { k: "db", at: [2, 2], n: "Shard 2", v: "số kế tiếp: 7" },
+      o: { w: "cells", at: [3, 1, 1, 2], title: "Gộp hai shard lại", rows: [{ l: "từ shard 1", c: ["5", "6", ""] }, { l: "từ shard 2", c: ["", "", ""] }] },
+    } },
+    ticket: { cols: 3, items: {
+      p1: { k: "api", at: [1, 1], n: "Server A" }, p2: { k: "api", at: [1, 2], n: "Server B" }, p3: { k: "api", at: [1, 3], n: "Server C" },
+      t: { k: "db", at: [2, 2], n: "DB cấp số", sub: "một sequence", v: "số kế tiếp: 100", load: 10 },
+      b: { w: "bars", at: [3, 1, 1, 3], title: "Thời gian cho mỗi ID, đo trong repo", rows: [["hỏi DB từng ID", 100, "85 µs", "bad"], ["tự sinh trong RAM", 1, "0,22 µs", "ok"]] },
+    } },
+    index: { cols: 3, items: {
+      w: { k: "api", at: [2, 1], n: "Server", sub: "ghi bản ghi mới" },
+      up: { w: "cells", at: [1, 1], title: "Index, ID tăng dần", rows: [{ l: "trang 1", c: ["10", "20", "30", "40"] }, { l: "trang 2", c: ["50", "60", "70", "80"] }, { l: "trang 3", c: ["90", "", "", ""] }] },
+      rd: { w: "cells", at: [3, 1], title: "Index, UUID v4", rows: [{ l: "trang 1", c: ["10", "20", "30", "40"] }, { l: "trang 2", c: ["50", "60", "70", "80"] }, { l: "trang 3", c: ["90", "", "", ""] }] },
+    } },
+    bits: { cols: 1, items: {
+      f: { w: "time", at: [1, 1], title: "64 bit của một Snowflake ID", from: 0, to: 64, ticks: ["bit cao", "bit thấp"], lanes: ["Chia chỗ", "Ví dụ"], spans: [{ a: 0, b: 64, t: "một số nguyên 64 bit", c: "off" }] },
+      e: { w: "code", at: [1, 2], title: "Ghép lại thành một số", t: " \n \n \n \n ", hide: true },
+    } },
+    main: { cols: 5, items: {
+      c: { k: "client", at: [1, 2], n: "Dịch vụ gọi" }, ng: { k: "lb", at: [2, 2], n: "nginx" },
+      i1: { k: "api", at: [3, 1], n: "idgen-1", v: "chưa có số", s: "off" }, i2: { k: "api", at: [3, 2], n: "idgen-2", v: "chưa có số", s: "off" }, i3: { k: "api", at: [3, 3], n: "idgen-3", v: "chưa có số", s: "off" },
+      pg: { k: "db", at: [4, 2], n: "PostgreSQL" },
+      ls: { w: "cells", at: [5, 1, 1, 3], title: "Ai đang thuê", rows: [{ l: "worker 0", c: [""] }, { l: "worker 1", c: [""] }, { l: "worker 2", c: [""] }, { l: "worker 3", c: [""] }] },
+    } },
+    ms: { cols: 2, items: {
+      tl: { w: "time", at: [1, 1, 2, 1], title: "Số trong ô tròn là bộ đếm", label: "Trục thời gian", from: 0, to: 3, ticks: ["ms 5.000", "ms 5.001", "ms 5.002", "ms 5.003"], lanes: ["idgen-1, worker 0", "idgen-2, worker 1"], spans: [], marks: [] },
+      id: { w: "table", at: [1, 2, 2, 1], title: "ID sinh ra, xếp theo giá trị", cols: ["ms", "worker", "bộ đếm", "ID"], rows: [["5.000", "0", "0", "20971651072"], ["5.000", "0", "1", "20971651073"], ["5.001", "0", "0", "20975845376"]] },
+    } },
+    seg: { cols: 3, items: {
+      c: { k: "client", at: [1, 1], n: "Người gọi" }, r: { k: "api", at: [2, 1, 1, 2], n: "idgen-1" }, db: { k: "db", at: [1, 2], n: "PostgreSQL", sub: "id_segments", v: "max = 5000" },
+      ram: { w: "cells", at: [3, 1, 1, 2], title: "Trong RAM của idgen-1", rows: [{ l: "khối đang dùng", c: ["1001", "1002", "...", "2000"] }, { l: "khối dự phòng", c: ["", "", "", ""] }] },
+    } },
+    algo: { cols: 1, items: { tb: { w: "table", at: [1, 1], title: "Sáu cách, cùng một cụm 3 replica", cols: ["Cách", "Tăng dần", "Điểm yếu"], rows: [["ticket", "tuyệt đối", "DB là điểm chết"], ["ticket_pair", "trong một bên", "khó thêm máy"], ["segment", "trong một replica", "có lỗ hổng số"], ["uuid4", "không", "128 bit, index phân mảnh"], ["uuid7", "theo ms", "vẫn 128 bit"], ["snowflake", "theo ms", "lo số worker, đồng hồ"]] } } },
+    back: { cols: 3, items: {
+      ck: { k: "api", at: [1, 1], n: "idgen-2", v: "đang cấp" },
+      tl: { w: "time", at: [2, 1, 2, 1], title: "Giờ máy so với ID đã cấp", label: "Đồng hồ", from: 0, to: 10, ticks: ["ms 100", "ms 105", "ms 110"], lanes: ["Giờ máy đang chỉ", "Đã cấp ID tới"], spans: [{ a: 0, b: 8, t: "ms 108", lane: 0 }, { a: 0, b: 8, t: "ms 108", c: "alt", lane: 1 }] },
+    } },
+    end: { cols: 2, items: {
+      l: { w: "bars", at: [1, 1], title: "ID mỗi giây, một replica", rows: [["snowflake", 100, "4,58 triệu", "ok"], ["uuid4", 59, "2,69 triệu"], ["uuid7", 53, "2,42 triệu"], ["segment", 29, "1,31 triệu"], ["ticket", 1, "11,7 nghìn", "bad"]] },
+      n: { w: "note", at: [2, 1], t: "Không trùng nhờ **số worker riêng** và **đồng hồ không lùi**. Mất một trong hai thì máy phải tự ngừng.", c: "ok" },
+    } },
+  },
+  steps: [
+    { p: 0, b: "solo", h: "Một máy thì quá dễ", t: "Database tự đếm: 5, 6, rồi 7. Không trùng, luôn tăng, không phải nghĩ gì thêm.", flows: [
+      { f: "a", to: "d0", m: "INSERT đơn hàng" }, { f: "d0", to: "o", m: "id = 7", c: "ok", set: { o: { rows: [{ l: "id đã cấp", c: ["5", "6", ["7", "ok"]] }] }, d0: { v: "số kế tiếp: 8" } } }] },
+    { p: 0, b: "solo", h: "Nhiều máy cùng tạo bản ghi thì cần bốn điều", t: "Khi dữ liệu nằm trên nhiều database, không còn ai đếm chung. ID vẫn phải duy nhất và gọn, mà cấp được hàng chục nghìn số mỗi giây.", set: { q: { hide: false } } },
+
+    { p: 1, b: "shard", h: "Ý đầu tiên: để mỗi database tự đếm", t: "Mỗi shard có `SERIAL` riêng. Không shard nào biết shard kia đã đếm tới đâu.", flows: [
+      { f: "s1", to: "d1", m: "đơn của An" }, { f: "s2", to: "d2", m: "đơn của Bình", w: true },
+      { f: "d1", to: "o", m: "id = 7", c: "bad", set: { d1: { v: "số kế tiếp: 8" }, o: { rows: [{ l: "từ shard 1", c: ["5", "6", ["7", "bad"]] }, { l: "từ shard 2", c: ["", "", ""] }] } } },
+      { f: "d2", to: "o", m: "id = 7", c: "bad", w: true, note: "Hai đơn hàng khác nhau mang cùng một số.", set: { d2: { v: "số kế tiếp: 8" }, o: { rows: [{ l: "từ shard 1", c: ["5", "6", ["7", "bad"]] }, { l: "từ shard 2", c: ["5", "6", ["7", "bad"]] }] } } }] },
+    { p: 1, b: "ticket", h: "Vậy dồn việc đếm về một database", t: "Hết trùng. Nhưng mỗi ID là một chuyến đi về qua mạng, và mọi server xếp hàng ở cùng một chỗ.", flows: [
+      { f: "p1", to: "t", m: "xin 1 số", n: 5 }, { f: "p2", to: "t", m: "xin 1 số", n: 5, w: true }, { f: "p3", to: "t", m: "xin 1 số", n: 5, w: true, note: "Chậm hơn tự sinh trong RAM khoảng 400 lần.", set: { t: { v: "11,7 nghìn ID/giây là hết", load: 100, s: "hot" } } }] },
+    { p: 1, b: "ticket", h: "Database đó chết, cả hệ thống ngừng ghi", t: "Các server vẫn khỏe, nhưng không ai có số để tạo bản ghi mới.", set: { t: { s: "down", v: "không trả lời", load: 0 } }, flows: [
+      { f: "p1", to: "t", m: "xin 1 số", c: "bad", x: true, set: { p1: { s: "warn" } } }, { f: "p2", to: "t", m: "xin 1 số", c: "bad", x: true, w: true }, { f: "p3", to: "t", m: "xin 1 số", c: "bad", x: true, w: true }] },
+    { p: 1, b: "index", h: "Lấy số ngẫu nhiên thì khỏi hỏi ai, nhưng index trả giá", t: "UUID v4 không trùng, không cần DB. Nhưng nó 128 bit và rơi lung tung: chèn vào trang đã đầy thì trang đó phải tách đôi.", flows: [
+      { f: "w", to: "up", m: "ID mới: 100", c: "ok", note: "ID tăng dần luôn vào cuối trang cuối.", set: { up: { rows: [{ l: "trang 1", c: ["10", "20", "30", "40"] }, { l: "trang 2", c: ["50", "60", "70", "80"] }, { l: "trang 3", c: ["90", ["100", "ok"], "", ""] }] } } },
+      { f: "w", to: "rd", m: "ID mới: 55", c: "bad", note: "Trang 2 đầy, tách thành hai trang vơi.", set: { rd: { rows: [{ l: "trang 1", c: ["10", "20", "30", "40"] }, { l: "trang 2", c: ["50", ["55", "bad"], ["60", "warn"], ""] }, { l: "trang 2b", c: [["70", "warn"], ["80", "warn"], "", ""] }, { l: "trang 3", c: ["90", "", "", ""] }] } } }] },
+
+    { p: 2, b: "bits", h: "Snowflake: cắt 64 bit thành từng phần có nghĩa", t: "Phần đầu là **lúc nào**, phần giữa là **máy nào**, phần cuối là **thứ mấy** trong mili giây đó.", set: { f: { spans: [{ a: 0, b: 1, t: "", c: "off" }, { a: 1, b: 42, t: "thời gian: 41 bit" }, { a: 42, b: 47, t: "dc", c: "alt" }, { a: 47, b: 52, t: "wk", c: "warn" }, { a: 52, b: 64, t: "đếm: 12", c: "ok" }] } } },
+    { p: 2, b: "bits", h: "Ghép thử một ID bằng tay", t: "Datacenter 1, worker 2, đúng 5 giây sau mốc 2026-01-01, ID thứ tám trong mili giây đó (bộ đếm đếm từ 0).", set: { e: { hide: false }, f: { spans: [{ a: 0, b: 1, t: "", c: "off" }, { a: 1, b: 42, t: "thời gian: 41 bit" }, { a: 42, b: 47, t: "dc", c: "alt" }, { a: 47, b: 52, t: "wk", c: "warn" }, { a: 52, b: 64, t: "đếm: 12", c: "ok" }, { a: 1, b: 42, t: "5.000 ms", lane: 1 }, { a: 42, b: 47, t: "1", c: "alt", lane: 1 }, { a: 47, b: 52, t: "2", c: "warn", lane: 1 }, { a: 52, b: 64, t: "7", c: "ok", lane: 1 }] } }, flows: [
+      { f: "f", to: "e", m: "dời bit rồi cộng", set: { e: { t: "5.000 × 2²² = 20.971.520.000\n    1 × 2¹⁷ =        131.072\n    2 × 2¹² =          8.192\n          7 =              7\n     tổng = 20.971.659.271" } } }] },
+    { p: 2, b: "main", h: "Trước khi cấp ID, mỗi máy phải thuê một số worker", t: "Hai máy trùng số worker là ID sẽ trùng. Postgres cho thuê từng số, có thời hạn 10 giây.", flows: [
+      { f: "i1", to: "pg", m: "cho xin số trống" }, { f: "i2", to: "pg", m: "cho xin số trống", w: true, note: "`FOR UPDATE SKIP LOCKED`: xin cùng lúc cũng không giành một dòng." }, { f: "i3", to: "pg", m: "cho xin số trống", w: true },
+      { f: "pg", to: "ls", m: "ghi tên người thuê", c: "alt", set: { ls: { rows: [{ l: "worker 0", c: ["idgen-1"] }, { l: "worker 1", c: ["idgen-2"] }, { l: "worker 2", c: ["idgen-3"] }, { l: "worker 3", c: [""] }] }, i1: { v: "worker 0", s: "" }, i2: { v: "worker 1", s: "" }, i3: { v: "worker 2", s: "" } } }] },
+    { p: 2, b: "main", h: "Có số rồi thì cấp ID mà không chạm database", t: "Replica đọc giờ của mình, tăng bộ đếm trong RAM, ghép lại và trả lời. Mất khoảng 0,22 µs mỗi ID.", set: { i1: { v: "worker 0", s: "" }, i2: { v: "worker 1", s: "" }, i3: { v: "worker 2", s: "" } }, flows: [
+      { f: "c", to: "ng", m: "xin 4 ID" }, { f: "ng", to: "i2", m: "xin 4 ID", note: "nginx chia lần lượt cho các replica." },
+      { f: "i2", to: "i2", m: "giờ + worker 1 + đếm", c: "ok", set: { i2: { v: "đã cấp 4 ID", s: "good" } } }, { f: "i2", to: "ng", m: "4 ID", c: "ok" }, { f: "ng", to: "c", m: "4 ID", c: "ok", note: "Postgres không hề tham gia." }] },
+    { p: 2, b: "ms", h: "Trong cùng một mili giây, bộ đếm giữ cho khác nhau", t: "idgen-1 cấp hai ID trong ms 5.000: bộ đếm 0 rồi 1. Sang ms 5.001, bộ đếm về 0 nhưng phần thời gian đã khác.", set: { tl: { marks: [{ at: .25, t: "0" }, { at: .6, t: "1" }, { at: 1.4, t: "0" }] }, id: { hl: { 0: "go", 1: "go", 2: "go" } } } },
+    { p: 2, b: "ms", h: "Hai máy cùng mili giây, cùng bộ đếm vẫn không trùng", t: "Phần worker khác nhau nên ID khác nhau. Nhưng ID của worker 1 lớn hơn **không có nghĩa** là nó ra sau.", set: { tl: { marks: [{ at: .25, t: "0" }, { at: .6, t: "1" }, { at: 1.4, t: "0" }, { at: .12, t: "0", lane: 1, c: "warn" }, { at: .4, t: "1", lane: 1, c: "warn" }] }, id: { rows: [["5.000", "0", "0", "20971651072"], ["5.000", "0", "1", "20971651073"], ["5.000", "1", "0", "20971655168"], ["5.000", "1", "1", "20971655169"], ["5.001", "0", "0", "20975845376"]], hl: { 2: "warn", 3: "warn" } } } },
+    { p: 2, b: "ms", h: "Dùng hết 4.096 số trong một mili giây thì chờ", t: "12 bit đếm được từ 0 tới 4.095. Hết số, replica quay chờ sang mili giây sau rồi đếm lại từ 0.", set: { tl: { spans: [{ a: 1, b: 1.7, t: "4.096 ID", c: "alt" }, { a: 1.7, b: 2, t: "chờ", c: "off" }], marks: [{ at: .25, t: "0" }, { at: .6, t: "1" }, { at: 2.12, t: "0", c: "ok" }, { at: .12, t: "0", lane: 1, c: "warn" }, { at: .4, t: "1", lane: 1, c: "warn" }] }, id: { rows: [["5.001", "0", "0", "20975845376"], ["...", "0", "...", "..."], ["5.001", "0", "4.095", "20975849471"], ["5.002", "0", "0", "20980039680"]], hl: { 3: "ok" } } } },
+    { p: 2, b: "seg", h: "Cách khác: xin database cả một khối số", t: "Segment lấy một lần 1.000 số rồi cấp dần từ RAM. Cứ 1.000 ID mới phải hỏi DB một lần.", flows: [
+      { f: "c", to: "r", m: "xin ID" }, { f: "r", to: "ram", m: "lấy 1001", c: "alt", set: { ram: { rows: [{ l: "khối đang dùng", c: ["", "1002", "...", "2000"] }, { l: "khối dự phòng", c: ["", "", "", ""] }] } } }, { f: "r", to: "c", m: "1001", c: "ok" }] },
+    { p: 2, b: "seg", h: "Còn dưới 20% thì lấy trước khối dự phòng", t: "Việc xin khối chạy nền, nên người gọi không phải chờ. Khối mới nhảy tới 5001 vì các replica khác đã lấy phần giữa.", set: { ram: { rows: [{ l: "khối đang dùng", c: ["", "", "1802...", "2000"] }, { l: "khối dự phòng", c: ["", "", "", ""] }] } }, flows: [
+      { f: "r", to: "db", m: "max = max + 1000", note: "Một câu `UPDATE ... RETURNING` nên hai máy không nhận cùng khối.", set: { db: { v: "max = 6000" } } },
+      { f: "db", to: "r", m: "khối 5001..6000", c: "ok", set: { ram: { rows: [{ l: "khối đang dùng", c: ["", "", "1802...", "2000"] }, { l: "khối dự phòng", c: [["5001", "ok"], ["5002", "ok"], ["...", "ok"], ["6000", "ok"]] }] } } }] },
+    { p: 2, b: "algo", h: "Sáu cách, mỗi cách hỏng một kiểu", t: "Snowflake đạt cả bốn yêu cầu. Cái giá là hai việc phải trông: số worker và đồng hồ.", set: { tb: { hl: { 5: "ok" } } } },
+
+    { p: 3, b: "back", h: "Đồng hồ lùi 3 ms: đợi cho qua", t: "Cấp tiếp ở ms 105 thì bộ đếm có thể lặp lại số cũ. Lùi không quá 5 ms thì replica đứng chờ đồng hồ đuổi kịp.", set: { ck: { v: "đang chờ", s: "warn" }, tl: { spans: [{ a: 0, b: 5, t: "ms 105", c: "bad", lane: 0 }, { a: 0, b: 8, t: "ms 108", c: "alt", lane: 1 }] } }, flows: [
+      { f: "ck", to: "tl", m: "chờ 3 ms", c: "warn", set: { ck: { v: "cấp tiếp", s: "good" }, tl: { spans: [{ a: 0, b: 8, t: "ms 108", c: "ok", lane: 0 }, { a: 0, b: 8, t: "ms 108", c: "alt", lane: 1 }] } } }] },
+    { p: 3, b: "main", h: "Đồng hồ lùi 60 giây: từ chối thẳng", t: "Không thể bắt người gọi đợi một phút. idgen-2 trả 503, nginx hỏi máy khác, người gọi vẫn có ID.", reset: true, set: { i1: { v: "worker 0", s: "" }, i2: { v: "đồng hồ lùi 60 s", s: "warn" }, i3: { v: "worker 2", s: "" }, ls: { rows: [{ l: "worker 0", c: ["idgen-1"] }, { l: "worker 1", c: ["idgen-2"] }, { l: "worker 2", c: ["idgen-3"] }, { l: "worker 3", c: [""] }] } }, flows: [
+      { f: "c", to: "ng", m: "xin ID" }, { f: "ng", to: "i2", m: "xin ID" }, { f: "i2", to: "ng", m: "503", c: "bad", note: "`clock moved backwards`: thà báo lỗi còn hơn cấp trùng." },
+      { f: "ng", to: "i3", m: "thử máy khác", c: "warn" }, { f: "i3", to: "ng", m: "ID", c: "ok", set: { i3: { v: "đã cấp thay", s: "good" } } }, { f: "ng", to: "c", m: "ID", c: "ok" }] },
+    { p: 3, b: "main", h: "Một máy chết đột ngột: số worker tự hết hạn", t: "idgen-2 bị `kill -9` nên không kịp trả số. Sau 10 giây không ai gia hạn, dòng đó trở thành trống và máy mới thuê lại được.", set: { i2: { v: "đã chết", s: "down" }, i3: { v: "worker 2", s: "" }, ls: { rows: [{ l: "worker 0", c: ["idgen-1"] }, { l: "worker 1", c: [["idgen-2", "warn"]] }, { l: "worker 2", c: ["idgen-3"] }, { l: "worker 3", c: [""] }] } }, flows: [
+      { f: "i1", to: "pg", m: "gia hạn 10 giây", c: "ok" }, { f: "i3", to: "pg", m: "gia hạn 10 giây", c: "ok", w: true, note: "Máy còn sống gia hạn mỗi 2 giây." },
+      { f: "pg", to: "ls", m: "worker 1 hết hạn", c: "warn", set: { ls: { rows: [{ l: "worker 0", c: ["idgen-1"] }, { l: "worker 1", c: [["trống", "off"]] }, { l: "worker 2", c: ["idgen-3"] }, { l: "worker 3", c: [""] }] } } }] },
+    { p: 3, b: "main", h: "Mất database: replica tự ngừng trước khi hết hạn", t: "Không gia hạn được thì vẫn cấp thêm vài giây. Còn khoảng 2 giây là phải dừng, vì sau đó số worker có thể đã về tay máy khác.", set: { pg: { s: "down", v: "không trả lời" }, i1: { v: "lease còn 8 giây", s: "" } }, flows: [
+      { f: "i1", to: "pg", m: "gia hạn", c: "bad", x: true }, { f: "i1", to: "i1", m: "lease sắp hết, dừng", c: "warn", set: { i1: { v: "ngừng cấp Snowflake", s: "warn" }, i3: { v: "ngừng cấp Snowflake", s: "warn" } } },
+      { f: "i1", to: "ng", m: "503", c: "bad", note: "UUID vẫn cấp được, segment chạy tới hết khối trong RAM." }] },
+
+    { p: 4, b: "end", h: "Điều cần giữ lại", t: "Đừng hỏi một máy trung tâm cho từng ID. Hãy chia trước phần của mỗi máy, rồi để máy tự cấp." },
+  ],
+  book: {
+    nums: [["41 / 5 / 5 / 12", "bit cho thời gian, datacenter, worker, bộ đếm"], ["4.096", "ID mỗi ms mỗi worker, khoảng 4 triệu mỗi giây"], ["69,7 năm", "tuổi thọ của 41 bit mili giây"], ["~400 lần", "hỏi DB từng ID chậm hơn sinh trong RAM"], ["10 giây, 2 giây", "hạn thuê worker ID và nhịp gia hạn"]],
+    ask: ["Hai máy không bao giờ cấp cùng một số.", "Vừa 64 bit để làm khóa chính gọn.", "Sắp theo ID gần bằng sắp theo thời điểm tạo.", "Cấp rất nhanh, không phụ thuộc một điểm chết."],
+    naive: [
+      ["Mỗi shard dùng `SERIAL` riêng", "Shard nào cũng có đơn số 7", "Nhúng số worker vào ID"],
+      ["Một sequence chung cấp từng ID", "11,7 nghìn ID/giây là hết, DB chết thì ngừng ghi", "Sinh trong RAM, hoặc xin cả khối 1.000 số"],
+      ["UUID v4", "128 bit, rơi ngẫu nhiên, index tách trang liên tục", "Đặt thời gian ở các bit cao"],
+      ["Băm tên pod lấy 5 bit làm worker ID", "Chỉ 32 giá trị, vài chục pod là va nhau", "Thuê số có thời hạn trong Postgres"],
+    ],
+    flow: [
+      ["Cấp một Snowflake ID", ["nginx chọn một replica", "Replica kiểm tra còn giữ số worker và giờ không lùi", "Cùng ms thì tăng bộ đếm, sang ms mới thì về 0", "Ghép thời gian, datacenter, worker, bộ đếm thành 64 bit"]],
+      ["Thuê số worker", ["Lấy dòng đang của mình, không có thì dòng trống nhỏ nhất, hạn 10 giây", "Gia hạn mỗi 2 giây", "Dừng êm thì trả lại ngay; chết đột ngột thì chờ hết hạn"]],
+      ["Segment", ["Xin khối 1.000 số bằng một câu `UPDATE ... RETURNING`", "Cấp dần từ RAM", "Còn dưới 20% thì xin trước khối dự phòng"]],
+    ],
+    why: [
+      ["Snowflake thay vì sequence chung", "Mỗi máy cấp độc lập, hàng triệu ID mỗi giây", "Phải quản lý worker ID và đồng hồ; thứ tự chỉ gần đúng"],
+      ["Thuê worker ID thay vì ghi cứng", "Thêm bớt máy tự do, máy chết thì số được thu hồi", "Cần một nơi giữ bảng thuê, và một khoảng hở nhỏ khi máy bị treo"],
+      ["Mốc thời gian 2026 thay vì 1970", "Không phí sẵn mấy chục năm, dùng tới khoảng 2095", "Phải nhớ mốc này mới giải mã được ID"],
+      ["Segment", "Vẫn là số 64 bit đơn giản, hỏi DB khoảng 1/1.000 lần", "Khởi động lại thì bỏ phần còn lại, dãy số có lỗ hổng"],
+    ],
+    fail: [["Đồng hồ lùi không quá 5 ms", "Đợi đồng hồ đuổi kịp rồi cấp tiếp"], ["Đồng hồ lùi nhiều hơn", "Trả 503; nginx chuyển sang replica khác"], ["Replica bị `kill -9`", "Số worker tự hết hạn sau 10 giây"], ["Mất Postgres", "Snowflake chạy thêm vài giây rồi tự ngừng; ticket lỗi ngay; UUID không ảnh hưởng"], ["Bộ đếm hết 4.096 số", "Quay chờ sang mili giây sau"]],
+    terms: [["Epoch", "mốc 0 để đếm thời gian, ở đây là 2026-01-01"], ["Lease", "quyền dùng có thời hạn, không gia hạn thì tự mất"], ["Sequence", "bộ đếm có sẵn trong database, mỗi lần gọi ra một số mới"], ["Fencing token", "số tăng dần đi kèm quyền thuê, để nơi nhận từ chối người giữ quyền cũ"]],
+    remember: ["ID = **lúc nào + máy nào + thứ mấy**.", "Trùng worker ID là trùng ID. Đây là chỗ hay làm ẩu nhất.", "Đồng hồ lùi ít thì đợi, lùi nhiều thì từ chối.", "Không chắc còn giữ số worker thì phải tự ngừng.", "Thứ tự giữa hai máy trong cùng một ms không có nghĩa.", "Cần số liên tục không lỗ hổng (như số hóa đơn) thì đừng dùng segment hay Snowflake."],
+    qa: [
+      ["ID A nhỏ hơn ID B, từ hai máy khác nhau. A chắc chắn được tạo trước?", "Không. Cùng ms thì worker nhỏ hơn đứng trước, dù ra sau. Đồng hồ hai máy cũng có thể lệch nhau vài ms."],
+      ["Có 50 pod cùng cấp ID, bố cục 5/5/12 còn dùng được không?", "Trong một datacenter chỉ có 32 số worker nên không đủ. Dời ranh giới: ví dụ 4 bit datacenter và 6 bit worker cho 64 máy."],
+      ["Bỏ bước tự ngừng khi lease sắp hết thì sao?", "Máy A mất kết nối DB nhưng vẫn cấp. Lease hết hạn, máy B thuê đúng số đó. Cùng ms, cùng bộ đếm là ra hai ID giống nhau."],
+      ["Segment tăng từ 1.000 lên 100.000 số mỗi lần?", "Hỏi DB ít hơn 100 lần và sống lâu hơn khi DB chết. Đổi lại lỗ hổng lớn hơn khi khởi động lại, và các replica lệch nhau xa hơn."],
+      ["Khi nào vẫn chọn một sequence?", "Khi chỉ có một database, lượng ghi thấp và cần thứ tự tuyệt đối. Đơn giản nhất thường là tốt nhất."],
+    ],
+  },
+};
+/* The player. SCENE (tools/book/scenes/*.js) is plain data: boards say where things stand, steps say what
+   changes and which messages travel. State is cumulative while consecutive steps stay on one board. */
+{
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+const md = (s) => esc(s).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
+const PARTS = [["Bài toán", "ink"], ["Cách nghĩ thông thường", "bad"], ["Thiết kế", "go"], ["Khi có sự cố", "warn"], ["Cần nhớ", "ok"]];
+const ICON = {
+  client: ["ink", "M4 5h16v11H4zM2 19h20"], phone: ["ink", "M7 2h10v20H7zM11 18.5h2"], user: ["ink", "M12 4a4 4 0 1 1 0 8 4 4 0 0 1 0-8zM4 21c0-5 4-6.500 8-6.500s8 1.500 8 6.500"],
+  lb: ["run", "M12 6v4M12 10L5 16M12 10l7 6M12 10v6M10 2h4v4h-4zM3 16h4v5H3zM10 16h4v5h-4zM17 16h4v5h-4z"], api: ["run", "M4 4h16v7H4zM4 13h16v7H4zM8 7.500h.01M8 16.500h.01M12 7.500h5M12 16.500h5"],
+  worker: ["run", "M12 8a4 4 0 1 1 0 8 4 4 0 0 1 0-8zM12 2v4M12 18v4M2 12h4M18 12h4M5 5l3 3M16 16l3 3M19 5l-3 3M8 16l-3 3"], search: ["run", "M10 4a6 6 0 1 1 0 12 6 6 0 0 1 0-12zM15 15l6 6"],
+  lock: ["run", "M6 11h12v9H6zM8 11V8a4 4 0 0 1 8 0v3"], clock: ["run", "M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18zM12 7v5l3 3"], chart: ["run", "M4 20V10M10 20V4M16 20v-8M3 20h18"],
+  db: ["data", "M4 6c0-4 16-4 16 0v12c0 4-16 4-16 0zM4 6c0 4 16 4 16 0M4 12c0 4 16 4 16 0"], cache: ["data", "M13 2L5 14h6l-1 8 8-12h-6z"], store: ["data", "M4 6h16l-2 14H6zM4 6c0-3 16-3 16 0"], file: ["data", "M6 3h8l4 4v14H6zM14 3v4h4"],
+  queue: ["queue", "M3 7h18v10H3zM9 7v10M15 7v10"], bell: ["queue", "M6 17V11a6 6 0 0 1 12 0v6zM4 17h16M10 20h4"], mail: ["queue", "M3 6h18v12H3zM3 6l9 7 9-7"],
+  cdn: ["out", "M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18zM3 12h18M12 3c5 5 5 13 0 18M12 3c-5 5-5 13 0 18"], ext: ["out", "M7 18h10a4 4 0 0 0 1-8 6 6 0 0 0-11-1 4.500 4.500 0 0 0 0 9z"], pin: ["out", "M12 21s7-7 7-12a7 7 0 0 0-14 0c0 5 7 12 7 12zM12 7a2 2 0 1 1 0 4 2 2 0 0 1 0-4z"], money: ["out", "M3 6h18v12H3zM12 9a3 3 0 1 1 0 6 3 3 0 0 1 0-6zM6 9v.01M18 15v.01"],
+};
+const icon = (k) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICON[k][1]}"/></svg>`;
+const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+/* ---- widgets: state object -> HTML ---- */
+const tone = (c) => c ? `t-${c}` : "";
+const head = (s) => s.title ? `<h4>${md(s.title)}</h4>` : "";
+const pair = (x) => Array.isArray(x) ? x : [x, x === "" ? "off" : "go"];
+const W = {
+  node: (s) => `<div class="node k-${ICON[s.k][0]} ${s.s ? "s-" + s.s : ""}">${icon(s.k)}<b>${esc(s.n)}</b>${s.sub ? `<small>${esc(s.sub)}</small>` : ""}${s.v ? `<span class="v">${esc(s.v)}</span>` : ""}${s.load !== undefined ? `<div class="load"><i style="width:${Math.min(100, s.load)}%"></i></div>` : ""}</div>`,
+  table: (s) => `<div class="box">${head(s)}<table>${s.cols ? `<tr>${s.cols.map((c) => `<th>${esc(c)}</th>`).join("")}</tr>` : ""}${s.rows.map((r, i) => `<tr class="${tone((s.hl || {})[i])}">${r.map((c) => `<td>${esc(String(c).length < 6 ? String(c).replace(/ /g, "\u00a0") : c)}</td>`).join("")}</tr>`).join("").replace(/ class=""/g, "")}</table></div>`,
+  bars: (s) => `<div class="box">${head(s)}${s.rows.map(([l, v, t, c]) => `<div class="bar ${tone(c || "go")}"><span>${esc(l)}</span><em>${esc(t)}</em><i style="--w:${Math.max(1, Math.min(100, v))}%"></i></div>`).join("")}</div>`,
+  cells: (s) => `<div class="box">${head(s)}${s.rows.map((r) => `<div class="cells">${r.l ? `<span>${esc(r.l)}</span>` : ""}${r.c.map(pair).map(([t, c]) => `<b class="${tone(c)}">${esc(t)}</b>`).join("")}</div>`).join("")}</div>`,
+  code: (s) => `<div class="box">${head(s)}<pre>${esc(s.t)}</pre></div>`,
+  note: (s) => `<div class="note ${tone(s.c || "go")}"><div>${md(s.t)}</div></div>`,
+  time: (s) => {
+    const at = (x) => (x - s.from) / (s.to - s.from) * 100, lanes = s.lanes || [""];
+    return `<div class="box">${head(s)}<div class="time">${lanes.map((l, i) => `<div class="lane ${l ? "named" : ""}">${l ? `<small>${esc(l)}</small>` : ""}${(s.spans || []).filter((x) => (x.lane || 0) === i).map((x) => `<div class="sp ${tone(x.c || "go")}" style="left:${at(x.a)}%;width:${at(x.b) - at(x.a)}%">${esc(x.t)}</div>`).join("")}${(s.marks || []).filter((x) => (x.lane || 0) === i).map((x) => `<div class="mk ${tone(x.c || "go")}" style="left:${at(x.at)}%">${esc(x.t)}</div>`).join("")}</div>`).join("")}<div class="ax">${(s.ticks || [s.from, s.to]).map((x) => `<span>${esc(x)}</span>`).join("")}</div></div></div>`;
+  },
+  ring: (s) => {
+    const p = (a, r) => [150 + r * Math.sin(a * Math.PI / 180), 125 - r * Math.cos(a * Math.PI / 180)];
+    const arc = ({ a, b, c }) => { const [x, y] = p(a, 88), [u, v] = p(b, 88); return `<path class="${tone(c || "go")}" d="M${x} ${y}A88 88 0 ${(b - a + 360) % 360 > 180 ? 1 : 0} 1 ${u} ${v}" fill="none" stroke="var(--c)" stroke-width="9" opacity=".45"/>`; };
+    return `<div class="box">${head(s)}<svg class="ring" viewBox="0 0 300 250"><circle cx="150" cy="125" r="88" fill="none" stroke="var(--line)" stroke-width="3"/>${(s.arcs || []).map(arc).join("")}${(s.nodes || []).map((n) => { const [x, y] = p(n.a, 88), [u, v] = p(n.a, 113); return `<g class="${tone(n.c || "go")}"><circle style="cx:${x}px;cy:${y}px" r="11" fill="var(--c)"/><text x="${u + 12 * Math.sin(n.a * Math.PI / 180)}" y="${v}" font-size="14">${esc(n.t)}</text></g>`; }).join("")}${(s.keys || []).map((k) => { const [x, y] = p(k.a, 88), [u, v] = p(k.a, 64); return `<g class="${tone(k.c || "ink")}"><rect x="${x - 5}" y="${y - 5}" width="10" height="10" fill="var(--c)" stroke="var(--bg)"/><text x="${u}" y="${v}" font-size="13">${esc(k.t)}</text></g>`; }).join("")}</svg></div>`;
+  },
+  map: (s) => {
+    const n = s.n || 0, g = [...Array(Math.max(0, n - 1))].map((_, i) => (i + 1) * 100 / n);
+    return `<div class="box">${head(s)}<svg class="map" viewBox="-1 -1 102 102">${(s.hl || []).map(([c, r, t]) => `<rect class="${tone(t || "go")}" x="${c * 100 / n}" y="${r * 100 / n}" width="${100 / n}" height="${100 / n}" fill="var(--c)" opacity=".22"/>`).join("")}<rect x="0" y="0" width="100" height="100" fill="none" stroke="var(--ink)" stroke-width=".7"/>${g.map((x) => `<path d="M${x} 0V100M0 ${x}H100" stroke="var(--line)" stroke-width=".4"/>`).join("")}${(s.rects || []).map(([x, y, w, h, c, t]) => `<g class="${tone(c || "off")}"><rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${c && c !== "off" ? "color-mix(in srgb, var(--c) 18%, transparent)" : "none"}" stroke="var(--c)" stroke-width=".6"/>${t ? `<text x="${x + w / 2}" y="${y + h / 2}" font-size="5">${esc(t)}</text>` : ""}</g>`).join("")}${(s.lines || []).map((l) => `<path class="${tone(l.c || "go")}" d="M${l.p.map((q) => q.join(" ")).join("L")}" fill="none" stroke="var(--c)" stroke-width="${l.w || 1.3}" stroke-linejoin="round" ${l.dash ? 'stroke-dasharray="3 2"' : ""}/>`).join("")}${(s.circles || []).map((c) => `<circle class="${tone(c.c || "go")}" style="cx:${c.x}px;cy:${c.y}px" r="${c.r}" fill="var(--c)" fill-opacity=".1" stroke="var(--c)" stroke-width=".7"/>`).join("")}${(s.pts || []).map((q) => `<g class="${tone(q.c || "ink")}"><circle style="cx:${q.x}px;cy:${q.y}px" r="${q.r || 2}" fill="var(--c)"/>${q.t ? `<text x="${Math.min(92, Math.max(8, q.x))}" y="${q.y < 8 ? q.y + 6 : q.y - 5}" font-size="5">${esc(q.t)}</text>` : ""}</g>`).join("")}</svg></div>`;
+  },
+  tree: (s) => {
+    const kids = (id) => s.nodes.filter((n) => (n.p ?? null) === id), pos = {}, wide = (n) => Math.max(26, String(n.t).length * 7.4 + 14);
+    let x = 0, deep = 0;
+    const walk = (n, d) => { deep = Math.max(deep, d); const k = kids(n.id); if (!k.length) { pos[n.id] = [x + wide(n) / 2, d]; x += wide(n) + 10; } else { const from = x; k.forEach((c) => walk(c, d + 1)); const mid = (pos[k[0].id][0] + pos[k[k.length - 1].id][0]) / 2; pos[n.id] = [Math.max(mid, from + wide(n) / 2), d]; x = Math.max(x, pos[n.id][0] + wide(n) / 2 + 10); } };
+    kids(null).forEach((n) => walk(n, 0));
+    const y = (d) => 16 + d * 48, w = Math.max(200, x);
+    return `<div class="box">${head(s)}<svg class="tree" viewBox="0 0 ${w} ${y(deep) + 16}" style="max-width:${w * 1.15}px">${s.nodes.filter((n) => n.p !== undefined && n.p !== null).map((n) => `<path class="${tone(n.c || "off")}" d="M${pos[n.p][0]} ${y(pos[n.p][1]) + 13}L${pos[n.id][0]} ${y(pos[n.id][1]) - 13}" stroke="var(--c)" stroke-width="${n.c && n.c !== "off" ? 2.5 : 1.3}"/>`).join("")}${s.nodes.map((n) => { const [a, d] = pos[n.id], v = wide(n); return `<g class="${tone(n.c || "off")}"><rect x="${a - v / 2}" y="${y(d) - 13}" width="${v}" height="26" rx="7" fill="${n.c && n.c !== "off" ? "color-mix(in srgb, var(--c) 20%, var(--bg))" : "var(--bg)"}" stroke="var(--c)" stroke-width="1.6"/><text x="${a}" y="${y(d)}" font-size="13">${esc(n.t)}</text></g>`; }).join("")}</svg></div>`;
+  },
+  line: (s) => {
+    const px = (i, n) => 4 + i * 192 / (n - 1), py = (v) => 92 - v / s.max * 84;
+    return `<div class="box">${head(s)}<svg viewBox="0 0 200 100"><path d="M4 6V92H198" fill="none" stroke="var(--ink)" stroke-width="1"/>${s.mark ? `<path class="t-bad" d="M4 ${py(s.mark.y)}H198" stroke="var(--c)" stroke-dasharray="4 3"/><text x="196" y="${py(s.mark.y) - 6}" font-size="7.5" style="text-anchor:end">${esc(s.mark.t)}</text>` : ""}${s.series.map((l) => `<path class="${tone(l.c || "go")}" d="M${l.pts.map((v, i) => `${px(i, l.pts.length)} ${py(v)}`).join("L")}" fill="none" stroke="var(--c)" stroke-width="2.2" stroke-linejoin="round"/>`).join("")}</svg><div class="cells">${s.series.filter((l) => l.t).map((l) => `<b class="${tone(l.c || "go")}">${esc(l.t)}</b>`).join("")}</div></div>`;
+  },
+};
+const draw = (s) => W[s.w || "node"](s);
+
+/* Replace only what differs, so that widths and positions can glide. */
+function morph(a, b) {
+  if (a.nodeType !== b.nodeType || a.nodeName !== b.nodeName) return a.replaceWith(b.cloneNode(true));
+  if (a.nodeType === 3) { if (a.data !== b.data) a.data = b.data; return; }
+  for (const { name } of [...a.attributes]) if (!b.hasAttribute(name)) a.removeAttribute(name);
+  for (const { name, value } of [...b.attributes]) if (a.getAttribute(name) !== value) a.setAttribute(name, value);
+  const x = [...a.childNodes], y = [...b.childNodes];
+  y.forEach((n, i) => x[i] ? morph(x[i], n) : a.append(n.cloneNode(true)));
+  x.slice(y.length).forEach((n) => n.remove());
+}
+
+/* ---- state of every step: before (when it opens) and after (all its messages delivered) ---- */
+const steps = SCENE.steps, frames = [];
+const patch = (state, set) => { const out = { ...state }; for (const [id, p] of Object.entries(set || {})) out[id] = { ...out[id], ...p }; return out; };
+steps.forEach((s, i) => {
+  const base = i && steps[i - 1].b === s.b && !s.reset ? frames[i - 1].after : SCENE.boards[s.b].items;
+  const before = patch(base, s.set);
+  let after = before;
+  for (const f of s.flows || []) after = patch(after, f.set);
+  frames.push({ before, after });
+});
+
+const standalone = document.body.classList.contains("solo");
+let at = 0, playing = false, frozen = false, board = null, els = {}, clock = 0, last = 0, live = null, handle = 0;
+const speed = () => Number($("speed").value);
+
+/* ---- layout: a grid as written on wide stages; on narrow ones each column becomes a row ---- */
+function place(name) {
+  const b = SCENE.boards[name], grid = $("grid"), narrow = $("stage").clientWidth < 620;
+  grid.innerHTML = "";
+  els = {};
+  grid.style.gridTemplateColumns = `repeat(${narrow ? 12 : b.cols}, minmax(0, 1fr))`;
+  grid.style.gap = narrow ? "38px 10px" : b.cols > 5 ? "34px 40px" : "";
+  const all = Object.entries(b.items);
+  for (const [id, s] of all) {
+    const e = document.createElement("div");
+    e.className = "it";
+    e.innerHTML = draw(s);
+    if (!narrow) { const [c, r, cs = 1, rs = 1] = s.at; e.style.gridArea = `${r} / ${c} / span ${rs} / span ${cs}`; }
+    els[id] = e;
+    grid.append(e);
+  }
+  if (!narrow) return;
+  let row = 1;
+  for (let c = 1; c <= b.cols; c++) {
+    const here = all.filter(([, s]) => s.at[0] === c).sort((x, y) => x[1].at[1] - y[1].at[1]);
+    const nodes = here.filter(([, s]) => !s.w);
+    // Neighbours that talk to each other need room for the line: two stand apart, three stand in a column.
+    const ids = nodes.map(([id]) => id), talk = steps.some((s) => s.b === name && (s.flows || []).some((f) => f.f !== f.to && ids.includes(f.f) && ids.includes(f.to)));
+    const per = talk && nodes.length > 2 ? 1 : 3;
+    for (let i = 0; i < nodes.length; i += per) {
+      const few = nodes.slice(i, i + per), span = few.length === 1 ? 6 : talk ? 5 : 12 / few.length;
+      few.forEach(([id], k) => { els[id].style.gridArea = `${row} / ${few.length === 1 ? 4 : talk ? 1 + k * 7 : 1 + k * span} / span 1 / span ${span}`; });
+      row++;
+    }
+    for (const [id] of here.filter(([, s]) => s.w)) els[id].style.gridArea = `${row++} / 1 / span 1 / span 12`;
+  }
+}
+function fill(state) {
+  for (const [id, e] of Object.entries(els)) {
+    const s = state[id], html = draw(s);
+    if (e.dataset.html !== html) { e.dataset.html = html; const t = document.createElement("template"); t.innerHTML = html; morph(e.firstElementChild, t.content.firstElementChild); }
+    e.classList.toggle("gone", !!s.hide);
+  }
+}
+/* Give everything the height of its tallest state, so that nothing jumps between steps. */
+function measure() {
+  const say = $("say"), flow = $("flow");
+  say.style.minHeight = flow.style.minHeight = $("stage").style.minHeight = "";
+  let hs = 0, hf = 0, hg = 0;
+  const need = {};
+  for (const [name] of Object.entries(SCENE.boards)) {
+    place(name);
+    const high = {};
+    steps.forEach((s, i) => {
+      if (s.b !== name) return;
+      for (const st of [frames[i].before, frames[i].after]) { fill(st); for (const id in els) high[id] = Math.max(high[id] || 0, els[id].firstElementChild.offsetHeight); }
+    });
+    need[name] = high;
+    for (const id in els) els[id].style.minHeight = high[id] + "px";
+    hg = Math.max(hg, $("grid").scrollHeight);
+  }
+  steps.forEach((s, i) => { words(i); hs = Math.max(hs, say.offsetHeight); hf = Math.max(hf, flow.offsetHeight); });
+  say.style.minHeight = hs + "px";
+  flow.style.minHeight = hf + "px";
+  if ($("stage").clientWidth >= 620) $("stage").style.minHeight = Math.min(430, hg + 52) + "px";
+  measure.need = need;
+  board = null;
+}
+
+/* ---- wires ---- */
+const box = (id) => { const g = $("stage").getBoundingClientRect(), r = els[id].firstElementChild.getBoundingClientRect(); return { x: r.left - g.left, y: r.top - g.top, w: r.width, h: r.height }; };
+const mid = (r) => [r.x + r.w / 2, r.y + r.h / 2];
+function clip(r, [tx, ty], gap, [ox, oy]) {
+  const [mx, my] = mid(r), cx = mx + ox, cy = my + oy, dx = tx - cx, dy = ty - cy;
+  const kx = dx ? ((dx > 0 ? r.x + r.w : r.x) - cx) / dx : Infinity, ky = dy ? ((dy > 0 ? r.y + r.h : r.y) - cy) / dy : Infinity;
+  const k = Math.min(kx, ky), len = Math.hypot(dx, dy) || 1;
+  return [cx + dx * k + dx / len * gap, cy + dy * k + dy / len * gap];
+}
+function route(from, to, off, state) {
+  const a = box(from), b = box(to), [ax, ay] = mid(a), [bx, by] = mid(b), len = Math.hypot(bx - ax, by - ay) || 1;
+  if (from === to) return { d: `M${a.x + 14} ${a.y - 2}Q${ax} ${a.y - 26} ${a.x + a.w - 14} ${a.y - 2}`, self: true };
+  const nx = -(by - ay) / len, ny = (bx - ax) / len, S = $("stage");
+  const others = Object.keys(els).filter((id) => id !== from && id !== to && !state[id].hide).map(box);
+  // Bend around the middle of the gap, not of the centres: a wide panel would otherwise swallow the bend.
+  const u = clip(a, [bx, by], 0, [0, 0]), v = clip(b, [ax, ay], 0, [0, 0]), hx = (u[0] + v[0]) / 2, hy = (u[1] + v[1]) / 2;
+  let best = null;
+  for (const bend of [0, 45, -45, 90, -90, 140, -140, 200, -200]) {
+    const c = [hx + nx * (off + bend * 2), hy + ny * (off + bend * 2)], sh = [nx * off, ny * off];
+    const p = clip(a, c, 3, sh), q = clip(b, c, 7, sh);
+    let cost = Math.abs(bend) / 60;
+    for (let i = 1; i < 20; i++) {
+      const t = i / 20, x = (1 - t) ** 2 * p[0] + 2 * t * (1 - t) * c[0] + t * t * q[0], y = (1 - t) ** 2 * p[1] + 2 * t * (1 - t) * c[1] + t * t * q[1];
+      if (others.some((r) => x > r.x - 5 && x < r.x + r.w + 5 && y > r.y - 5 && y < r.y + r.h + 5)) cost += 3;
+      if (x < 4 || y < 4 || x > S.clientWidth - 4 || y > S.clientHeight - 4) cost += 4;
+    }
+    if (!best || cost < best.cost) best = { cost, d: `M${p}Q${c} ${q}`, c, q };
+  }
+  const g = Math.atan2(best.q[1] - best.c[1], best.q[0] - best.c[0]), w = (s) => `${best.q[0] - Math.cos(g + s) * 11} ${best.q[1] - Math.sin(g + s) * 11}`;
+  best.head = `M${w(.5)}L${best.q}L${w(-.5)}`;
+  return best;
+}
+
+function words(i) {
+  const s = steps[i], name = (id) => (!frames[i].after[id].w && frames[i].after[id].n) || frames[i].after[id].title || SCENE.boards[s.b].items[id].label || id;
+  $("say").children[0].textContent = s.h;
+  $("say").children[1].innerHTML = md(s.t);
+  $("flow").innerHTML = (s.flows || []).map((f, k) => `<li data-n="${k + 1}" class="t-${f.c || "go"}"><b>${esc(name(f.f))}${f.f === f.to ? "" : ` → ${esc(name(f.to))}`}${f.m ? `: ${esc(f.m)}` : ""}</b>${md(f.note || "")}</li>`).join("") || `<li class="none">Bước này không có dữ liệu di chuyển.</li>`;
+}
+
+/* ---- one step ---- */
+const DUR = 1250, GAP = 260;
+function open(i) {
+  const s = steps[i], f = frames[i];
+  const fresh = board !== s.b;
+  if (fresh) { place(s.b); for (const id in els) els[id].style.minHeight = measure.need[s.b][id] + "px"; board = s.b; }
+  fill(f.before);
+  words(i);
+  const used = new Set((s.flows || []).flatMap((x) => [x.f, x.to, ...Object.keys(x.set || {})]).concat(Object.keys(s.set || {}), s.keep || []));
+  for (const id in els) els[id].classList.toggle("dim", !!(s.flows || []).length && !used.has(id));
+  const active = new Set((s.flows || []).flatMap((x) => [x.f, x.to]));
+  document.querySelectorAll(".comps dl > div").forEach((e, k) => e.classList.toggle("on", SCENE.comps[k].on.some((id) => active.has(id))));
+  live = { i, flows: [], end: 0 };
+  let t = 200, start = 0;
+  (s.flows || []).forEach((x, k) => { if (!(x.w && k)) start = t; live.flows.push({ ...x, start, stop: start + DUR + (x.n > 1 ? 350 : 0), state: 0 }); t = Math.max(t, live.flows[k].stop + GAP); });
+  live.end = t;
+  wire();
+  clock = calm ? live.end + 1 : 0;
+  $("stage").setAttribute("aria-label", `${s.h}. ${s.t} ` + (s.flows || []).map((x, k) => `${k + 1}. ${$("flow").children[k].textContent}`).join(" "));
+  tick(performance.now(), true);
+}
+function wire() {
+  const svg = document.querySelector(".wires"), over = $("over"), state = frames[live.i].after;
+  svg.innerHTML = over.innerHTML = "";
+  const groups = {};
+  live.flows.forEach((x) => { (groups[[x.f, x.to].sort().join("|")] ||= []).push(x); });
+  live.flows.forEach((x, k) => {
+    const g = groups[[x.f, x.to].sort().join("|")], j = g.indexOf(x), off = (j - (g.length - 1) / 2) * 25 * (x.f < x.to ? 1 : -1);
+    const r = route(x.f, x.to, off, state), e = document.createElementNS("http://www.w3.org/2000/svg", "g");
+    e.innerHTML = `<path d="${r.d}"/><path class="head" d="${r.head || ""}"/>`;
+    e.setAttribute("class", `t-${x.c || "go"}${x.x ? " cut" : ""}`);
+    svg.append(e);
+    x.g = e; x.path = e.firstChild; x.len = x.path.getTotalLength(); x.state = 0;
+    const m = x.path.getPointAtLength(x.len * (r.self ? .9 : g.length > 1 && !x.x ? .36 + .28 * (j / (g.length - 1)) : .5));
+    x.num = Object.assign(document.createElement("div"), { className: `num t-${x.c || "go"}`, textContent: k + 1 });
+    x.num.style.transform = `translate(${m.x - 11}px, ${m.y - 11}px)`;
+    x.num.style.visibility = "hidden";
+    over.append(x.num);
+    x.pk = [...Array(Math.min(9, x.n || 1))].map((_, q) => { const p = document.createElement("span"); p.className = `pk t-${x.c || "go"}${q || !x.m ? " dot" : ""}`; if (!q && x.m) p.textContent = x.m; p.style.visibility = "hidden"; over.append(p); return p; });
+  });
+}
+const ease = (t) => t < .5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2;
+function move() {
+  const s = $("stage"), W = s.clientWidth;
+  let changed = false;
+  live.flows.forEach((x, k) => {
+    const li = $("flow").children[k];
+    if (clock >= x.start && !x.state) { x.state = 1; x.g.classList.add("run"); }
+    const running = clock >= x.start && clock < x.stop;
+    li.className = `t-${x.c || "go"} ${running ? "on" : clock >= x.stop ? "done" : ""}`;
+    x.pk.forEach((p, q) => {
+      const t = (clock - x.start - q * 90) / DUR, stopAt = x.x ? .55 : 1;
+      const on = x.x ? t > 0 && clock < live.end - GAP + 400 && !(clock >= live.end) : t > 0 && t < 1;
+      p.style.visibility = on || (x.x && t > 0 && !q) ? "visible" : "hidden";
+      if (p.style.visibility === "hidden") return;
+      const e = Math.min(ease(Math.min(1, t)), stopAt), pt = x.path.getPointAtLength(x.len * e);
+      if (x.x && e >= stopAt && !q) { p.classList.add("x"); p.classList.remove("dot"); if (!p.dataset.x) { p.dataset.x = 1; p.textContent = `✕ ${x.m || ""}`; } }
+      const w = p.offsetWidth, h = p.offsetHeight;
+      p.style.transform = `translate(${Math.max(4, Math.min(W - w - 4, pt.x - w / 2))}px, ${pt.y - h / 2}px)`;
+    });
+    if (clock >= x.stop && x.state < 2) {
+      x.state = 2; changed = true;
+      if (!x.x) x.num.style.visibility = "visible";
+      if (!x.x && clock < x.stop + 200) { const e = els[x.to]; e.classList.remove("hit"); void e.offsetWidth; e.classList.add("hit"); }
+    }
+  });
+  if (changed) { let st = frames[live.i].before; live.flows.forEach((x) => { if (x.state === 2) st = patch(st, x.set); }); fill(st); }
+}
+function wait() {
+  const s = steps[at], n = (s.h + s.t).length * 42 + (s.flows || []).reduce((a, f) => a + (f.note || "").length * 18, 0);
+  return Math.max(live.end + 900, 1300 + n);
+}
+function tick(now, once) {
+  cancelAnimationFrame(handle);
+  const dt = Math.min(60, now - last);
+  last = now;
+  if (!frozen && !once) clock += dt * speed();
+  move();
+  if (playing && clock >= wait()) { if (at < steps.length - 1) return show(at + 1); playing = false; button(); }
+  if (!frozen && (playing || clock < live.end + 500)) handle = requestAnimationFrame((t) => tick(t));
+}
+const GO = { play: ["Phát", "M7 4v16l13-8z"], pause: ["Tạm dừng", "M6 4h4v16H6zM14 4h4v16h-4z"] };
+function button() { const [l, d] = GO[playing ? "pause" : "play"]; $("go").innerHTML = `<svg viewBox="0 0 24 24"><path d="${d}"/></svg>`; $("go").setAttribute("aria-label", l); $("say").setAttribute("aria-live", playing ? "off" : "polite"); }
+function show(i) {
+  at = Math.max(0, Math.min(steps.length - 1, i));
+  frozen = false;
+  open(at);
+  const s = steps[at];
+  [...$("parts").children].forEach((b, k) => { if (k === s.p) { b.setAttribute("aria-current", "step"); const n = $("parts"); if (b.offsetLeft < n.scrollLeft || b.offsetLeft + b.offsetWidth > n.scrollLeft + n.clientWidth) n.scrollLeft = b.offsetLeft - 20; } else b.removeAttribute("aria-current"); });
+  $("seek").value = at;
+  $("seek").setAttribute("aria-valuetext", `Bước ${at + 1}: ${s.h}`);
+  $("count").textContent = `${at + 1}/${steps.length}`;
+  button();
+  last = performance.now();
+  handle = requestAnimationFrame((t) => tick(t));
+}
+const step = (d) => { playing = false; show(at + d); };
+function toggle() {
+  if (playing) { playing = false; frozen = true; return button(); }
+  playing = true;
+  if (at === steps.length - 1 && clock >= live.end) return show(0);
+  frozen = false; button(); last = performance.now(); tick(last);
+}
+
+$("parts").innerHTML = PARTS.map(([p, c]) => `<button style="--pc:var(--${c})">${p}</button>`).join("");
+[...$("parts").children].forEach((b, k) => { b.onclick = () => { playing = false; show(steps.findIndex((s) => s.p === k)); }; });
+document.querySelector(".comps dl").innerHTML = SCENE.comps.map((c) => `<div class="k-${ICON[c.k][0]}">${icon(c.k)}<dt>${esc(c.n)}</dt><dd>${md(c.role)}</dd><dd>${md(c.miss)}</dd></div>`).join("");
+$("seek").max = steps.length - 1;
+$("go").onclick = toggle;
+$("first").onclick = () => { playing = false; show(0); };
+$("prev").onclick = () => step(-1);
+$("next").onclick = () => step(1);
+$("redo").onclick = () => step(0);
+$("seek").oninput = () => { playing = false; show(Number($("seek").value)); };
+document.addEventListener("keydown", (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey || e.target.matches("select, input") || !(standalone || e.target.closest("#player"))) return;
+  if (e.key === "ArrowRight") step(1);
+  else if (e.key === "ArrowLeft") step(-1);
+  else if (e.key === " " && !e.target.matches("button, a, summary")) { e.preventDefault(); toggle(); }
+});
+playing = standalone && !calm;
+measure();
+show(0);
+let wide = $("stage").clientWidth;
+const again = () => { measure(); const c = clock; show(at); if (c > live.end) clock = live.end + 1; };
+const sized = new ResizeObserver(() => { if ($("stage").clientWidth !== wide) { wide = $("stage").clientWidth; again(); } });
+sized.observe($("stage"));
+document.fonts?.ready.then(again);
+window.player = { show(i) { playing = false; show(i); }, finish() { clock = live.end + 1; tick(performance.now(), true); }, get steps() { return steps; } };
+}
+</script>
+</body>
+</html>

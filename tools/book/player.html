@@ -1,0 +1,23 @@
+<section id="player" aria-label="Hoạt hình từng bước">
+<div class="wrap">
+<nav id="parts" aria-label="Các phần"></nav>
+<div id="say" aria-live="polite"><h2></h2><p></p></div>
+<div class="show">
+  <div id="stage" role="img"><svg class="wires" aria-hidden="true"></svg><div id="grid"></div><div id="over" aria-hidden="true"></div></div>
+  <ol id="flow" aria-label="Luồng dữ liệu của bước này"></ol>
+</div>
+</div>
+<div id="play"><div class="wrap">
+  <div class="keys">
+    <button id="first" aria-label="Về đầu"><svg viewBox="0 0 24 24"><path d="M5 5h3v14H5zM20 5v14L9 12z"/></svg></button>
+    <button id="prev" aria-label="Bước trước"><svg viewBox="0 0 24 24"><path d="M17 5v14L6 12z"/></svg></button>
+    <button id="go" aria-label="Phát"></button>
+    <button id="next" aria-label="Bước sau"><svg viewBox="0 0 24 24"><path d="M7 5v14l11-7z"/></svg></button>
+    <button id="redo" aria-label="Chạy lại bước này"><svg viewBox="0 0 24 24"><path d="M12 5V1L6 6l6 5V7a5 5 0 1 1-5 5H5a7 7 0 1 0 7-7z"/></svg></button>
+  </div>
+  <input id="seek" type="range" min="0" value="0" aria-label="Kéo tới bước">
+  <div class="right"><span id="count"></span>
+  <select id="speed" aria-label="Tốc độ"><option value="0.6">0.6×</option><option value="1" selected>1×</option><option value="1.5">1.5×</option><option value="2.5">2.5×</option></select></div>
+</div></div>
+<div class="wrap comps"><h2>Ai làm việc gì</h2><p>Thành phần đang tham gia bước trên màn hình được tô màu.</p><dl></dl></div>
+</section>

@@ -23,6 +23,16 @@ Sinh lại `diagrams.html` sau khi sửa sơ đồ trong README:
 python3 tools/build_diagrams_html.py vol1/<thư-mục-chương>/README.md
 ```
 
+## Sổ tay và hoạt hình
+
+[`book/index.html`](book/index.html) là cuốn sổ tay cô đọng cho cả 27 thiết kế: mỗi chương có một hoạt hình từng bước (cách nghĩ thông thường gãy ở đâu, dữ liệu đi qua ai, khi có sự cố thì sao) và phần cần nhớ. Tải repo về rồi mở bằng trình duyệt, không cần cài gì. Từng hoạt hình riêng nằm trong `book/anim/`.
+
+Nội dung nằm ở `tools/book/scenes/`; sửa xong thì sinh lại:
+
+```bash
+node tools/book/build.js
+```
+
 ## Mục lục
 
 ### Volume 1

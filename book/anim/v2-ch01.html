@@ -1,0 +1,716 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Proximity service: hoạt hình</title>
+<meta name="claude:search" content="Step-by-step animation in Vietnamese of a proximity service: finding nearby places with geohash cells and their eight neighbours, and with a quadtree that splits where places are dense. Shows why a plain latitude-longitude SQL index is wasteful, and how writes reach every in-memory index through a transactional outbox.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;600;700;800&display=swap">
+<style>
+/* Shared by the animation pages and the book: tokens first, then the player. */
+:root { color-scheme: light dark; --bg: light-dark(#ffffff, #0e1116); --ink: light-dark(#0c0f14, #eef1f6); --soft: light-dark(#4d5562, #a7afbd); --line: light-dark(#c9ced6, #3a424f); --pane: light-dark(#f1f3f6, #181d25); --go: light-dark(#0a5cff, #6ea2ff); --ok: light-dark(#00794a, #3ecf8e); --bad: light-dark(#d81e17, #ff7a72); --warn: light-dark(#9a5b00, #ffb938); --alt: light-dark(#7430d9, #bd93ff); --c: var(--go); }
+:root[data-theme=light] { color-scheme: light; }
+:root[data-theme=dark] { color-scheme: dark; }
+* { box-sizing: border-box; min-width: 0; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.55 "Be Vietnam Pro", system-ui, "Segoe UI", sans-serif; overflow-x: clip; }
+button, select, input { font: inherit; color: inherit; }
+button { cursor: pointer; }
+a { color: var(--go); }
+:focus-visible { outline: 3px solid var(--go); outline-offset: 2px; }
+code { font: .9em ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace; background: var(--pane); padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
+.wrap { max-width: 1240px; margin: 0 auto; padding: 0 clamp(16px, 3vw, 32px); }
+.t-go { --c: var(--go); } .t-ok { --c: var(--ok); } .t-bad { --c: var(--bad); } .t-warn { --c: var(--warn); } .t-alt { --c: var(--alt); } .t-off { --c: var(--line); } .t-ink { --c: var(--ink); }
+
+.top { padding-block: 14px 8px; }
+.top a { display: inline-block; padding: 8px 0; margin-right: 20px; font-size: 15px; }
+.top h1 { font-size: clamp(26px, 4vw, 42px); line-height: 1.1; font-weight: 800; margin: 2px 0 0; letter-spacing: -.02em; text-wrap: balance; }
+
+#parts { display: flex; overflow-x: auto; border-bottom: 1px solid var(--line); }
+#parts button { flex: 1 0 auto; min-height: 44px; padding: 6px 12px; background: none; border: 0; border-bottom: 4px solid transparent; color: var(--soft); white-space: nowrap; }
+#parts button[aria-current] { color: var(--ink); font-weight: 600; border-color: var(--pc, var(--go)); }
+#parts button:focus-visible { outline-offset: -4px; }
+#say { padding: 16px 0 10px; }
+#say h2 { font-size: clamp(19px, 2.2vw, 24px); line-height: 1.25; font-weight: 700; margin: 0 0 4px; text-wrap: balance; }
+#say p { margin: 0; max-width: 84ch; }
+
+.show { display: grid; grid-template-columns: minmax(0, 1fr) 290px; gap: 20px; align-items: stretch; }
+#stage { position: relative; background: var(--pane); border-radius: 14px; padding: 26px 22px; }
+#grid { display: grid; gap: 34px 58px; align-items: center; align-content: center; height: 100%; position: relative; z-index: 1; }
+#stage svg.wires { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.wires path { fill: none; stroke: var(--line); stroke-width: 1.5; stroke-dasharray: 4 5; }
+.wires .run path { stroke: var(--c); stroke-width: 3; stroke-dasharray: none; }
+.wires .run.cut path:first-child { stroke-dasharray: 7 6; }
+.wires path.head { display: none; }
+.wires .run path.head { display: block; stroke-linejoin: round; stroke-linecap: round; }
+#over { position: absolute; inset: 0; pointer-events: none; z-index: 2; overflow: clip; border-radius: 14px; }
+.pk { position: absolute; left: 0; top: 0; display: block; background: var(--c); color: var(--bg); font-size: 13px; line-height: 1.25; font-weight: 600; padding: 4px 9px; border-radius: 99px; white-space: nowrap; box-shadow: 0 2px 8px rgb(0 0 0 / .25); }
+.pk.dot { width: 13px; height: 13px; padding: 0; }
+.pk.x { background: var(--bad); }
+.num { position: absolute; left: 0; top: 0; width: 22px; height: 22px; border-radius: 50%; background: var(--bg); border: 2px solid var(--c); color: var(--c); font-size: 13px; font-weight: 700; display: grid; place-items: center; line-height: 1; }
+
+.it { transition: opacity .3s; }
+.it.gone { opacity: 0 !important; visibility: hidden; }
+.it.dim { opacity: .42; }
+.it.dim:has(> .note), .it.dim.note { opacity: 1; }
+.it.hit > * { animation: hit .45s; }
+@keyframes hit { 40% { transform: scale(1.05); box-shadow: 0 0 0 5px color-mix(in srgb, var(--c) 35%, transparent); } }
+.node { background: var(--bg); border: 2px solid var(--ink); border-radius: 10px; padding: 9px 10px; text-align: center; transition: border-color .3s, background .3s; margin: 0 auto; max-width: 190px; min-height: inherit; }
+.node svg { width: 28px; height: 28px; display: block; margin: 0 auto 3px; fill: none; stroke: var(--k); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.node b { display: block; font-size: 14px; line-height: 1.25; font-weight: 700; overflow-wrap: break-word; }
+.node small { display: block; font-size: 13px; line-height: 1.3; color: var(--soft); overflow-wrap: break-word; }
+.node .v { display: inline-block; margin-top: 5px; font-size: 13px; line-height: 1.3; font-weight: 600; color: var(--c); font-variant-numeric: tabular-nums; }
+.node .load { height: 6px; border-radius: 3px; background: var(--pane); margin-top: 6px; overflow: hidden; }
+.node .load i { display: block; height: 100%; background: var(--c); transition: width .5s, background .3s; }
+.node.s-hot { border-color: var(--bad); --c: var(--bad); background: color-mix(in srgb, var(--bad) 9%, var(--bg)); }
+.node.s-good { border-color: var(--ok); --c: var(--ok); }
+.node.s-warn { border-color: var(--warn); --c: var(--warn); }
+.node.s-down { border-style: dashed; border-color: var(--bad); --c: var(--bad); background: repeating-linear-gradient(45deg, var(--bg) 0 8px, color-mix(in srgb, var(--bad) 14%, var(--bg)) 8px 16px); }
+.node.s-off { border-style: dashed; border-color: var(--line); color: var(--soft); }
+.k-ink { --k: var(--ink); } .k-run { --k: var(--go); } .k-data { --k: var(--alt); } .k-queue { --k: var(--warn); } .k-out { --k: var(--ok); }
+
+.box { background: var(--bg); border: 1.5px solid var(--line); border-radius: 10px; padding: 10px 12px; font-size: 13.5px; line-height: 1.4; min-height: inherit; }
+.box h4 { margin: 0 0 7px; font-size: 14px; line-height: 1.25; font-weight: 700; }
+.box table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+.box th { text-align: left; font-weight: 600; color: var(--soft); padding: 2px 8px 4px 0; font-size: 13px; }
+.box td { padding: 4px 8px 4px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; transition: background .3s; }
+.box tr[class] td { background: color-mix(in srgb, var(--c) 15%, transparent); font-weight: 600; }
+.box tr.t-off td { background: none; color: var(--soft); text-decoration: line-through; font-weight: 400; }
+.box .bar { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 1px 8px; margin-top: 6px; }
+.box .bar em { font-style: normal; font-weight: 700; color: var(--c); font-variant-numeric: tabular-nums; }
+.box .bar i { grid-column: 1 / -1; height: 9px; border-radius: 5px; background: var(--pane); overflow: hidden; }
+.box .bar i::before { content: ""; display: block; height: 100%; width: var(--w); background: var(--c); border-radius: 5px; transition: width .6s; }
+.box .cells { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 5px; }
+.box .cells > span { flex-basis: 100%; color: var(--soft); font-size: 13px; }
+.box .cells b { min-width: 28px; min-height: 28px; padding: 3px 7px; border-radius: 6px; border: 1.5px solid var(--c); background: color-mix(in srgb, var(--c) 16%, var(--bg)); font-weight: 600; font-size: 13px; display: grid; place-items: center; text-align: center; font-variant-numeric: tabular-nums; transition: background .3s, border-color .3s; }
+.box .cells b.t-off { background: none; border-style: dashed; color: var(--soft); }
+.box pre { margin: 0; white-space: pre-wrap; font: 13px/1.5 ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace; overflow-wrap: anywhere; }
+.box svg { display: block; width: 100%; height: auto; margin: 0 auto; overflow: visible; }
+.box svg.ring { max-width: 300px; } .box svg.map { max-width: 330px; } .box svg.tree { max-height: 330px; }
+.box svg text { fill: var(--ink); text-anchor: middle; dominant-baseline: central; font-weight: 600; }
+.box svg circle, .box svg rect { transition: cx .6s, cy .6s, r .4s, fill .3s, stroke .3s; }
+.note { background: var(--c); color: var(--bg); border-radius: 10px; padding: 14px 16px; font-weight: 600; font-size: 15px; line-height: 1.4; min-height: inherit; display: grid; align-content: center; }
+.note code { background: none; color: inherit; padding: 0; }
+.time { position: relative; margin-top: 4px; }
+.time .lane { position: relative; height: 34px; border-top: 1px solid var(--line); }
+.time .lane > small { position: absolute; left: 0; top: 1px; font-size: 13px; color: var(--soft); }
+.time .lane.named { height: 52px; } .time .lane.named .sp, .time .lane.named .mk { top: 22px; }
+.time .sp { position: absolute; top: 4px; height: 26px; border-radius: 6px; background: color-mix(in srgb, var(--c) 20%, var(--bg)); border: 1.5px solid var(--c); font-size: 13px; line-height: 22px; font-weight: 600; text-align: center; white-space: nowrap; overflow: hidden; transition: left .5s, width .5s; }
+.time .mk { position: absolute; top: 7px; width: 20px; height: 20px; margin-left: -10px; border-radius: 50%; background: var(--c); color: var(--bg); font-size: 12px; line-height: 20px; text-align: center; font-weight: 700; transition: left .5s; z-index: 1; }
+.time .ax { display: flex; justify-content: space-between; border-top: 1.5px solid var(--ink); font-size: 13px; color: var(--soft); padding-top: 2px; font-variant-numeric: tabular-nums; }
+
+#flow { list-style: none; margin: 0; padding: 0; font-size: 14.5px; line-height: 1.42; }
+#flow li { position: relative; padding: 7px 8px 7px 36px; border-radius: 8px; color: var(--soft); transition: background .3s; }
+#flow li::before { content: attr(data-n); position: absolute; left: 6px; top: 7px; width: 22px; height: 22px; border-radius: 50%; border: 2px solid var(--line); font-size: 13px; font-weight: 700; display: grid; place-items: center; line-height: 1; box-sizing: border-box; }
+#flow li > b:first-child { display: block; font-weight: 600; }
+#flow li.done, #flow li.on { color: var(--ink); }
+#flow li.done::before, #flow li.on::before { border-color: var(--c); color: var(--c); }
+#flow li.on { background: color-mix(in srgb, var(--c) 13%, transparent); }
+#flow li.on::before { background: var(--c); color: var(--bg); }
+#flow .none { padding-left: 8px; } #flow .none::before { display: none; }
+
+#play { position: sticky; bottom: 0; z-index: 4; background: var(--bg); border-top: 1px solid var(--line); margin-top: 14px; }
+#play .wrap { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 4px 16px; align-items: center; padding-block: 8px; }
+.keys { display: flex; gap: 6px; }
+#play button, #play select { min-height: 44px; min-width: 44px; border: 1px solid var(--line); border-radius: 9px; background: var(--pane); padding: 0 10px; }
+#play svg { width: 20px; height: 20px; fill: currentColor; display: block; margin: auto; }
+#play #go { background: var(--ink); border-color: var(--ink); color: var(--bg); min-width: 62px; }
+#seek { width: 100%; height: 32px; accent-color: var(--go); margin: 0; }
+#count { font-size: 14px; color: var(--soft); font-variant-numeric: tabular-nums; white-space: nowrap; margin-right: 10px; }
+
+.comps { padding-block: 30px 48px; }
+.comps h2 { font-size: 24px; line-height: 1.2; font-weight: 800; margin: 0 0 4px; }
+.comps > p { margin: 0 0 14px; color: var(--soft); }
+.comps dl { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); gap: 0 32px; margin: 0; }
+.comps dl > div { display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 0 12px; padding: 13px 0; border-top: 1px solid var(--line); align-content: start; }
+.comps svg { width: 32px; height: 32px; grid-row: span 3; fill: none; stroke: var(--k); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.comps dt { font-weight: 700; } .comps dd { margin: 0; font-size: 15px; }
+.comps dd + dd { color: var(--soft); }
+.comps .on dt { color: var(--go); } .comps .on { border-top: 2px solid var(--go); padding-top: 12px; }
+
+@media (max-width: 900px) {
+  .show { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  #stage { padding: 34px 12px 18px; margin-inline: calc(-1 * clamp(0px, 3vw, 8px)); }
+  #parts button { padding: 6px 10px; font-size: 15px; }
+}
+@media (max-width: 640px) {
+  .node { padding: 7px 5px; } .node b { font-size: 13px; } .node svg { width: 24px; height: 24px; }
+  #play .wrap { grid-template-columns: minmax(0, 1fr) auto; }
+  #seek { grid-column: 1; grid-row: 1; } #count { grid-column: 2; grid-row: 1; margin: 0; }
+  #play .right { display: contents; }
+}
+@media (prefers-reduced-motion: reduce) { *, *::before { transition: none !important; animation: none !important; } }
+</style>
+</head>
+<body class="solo">
+<header class="wrap top"><a href="../v2-ch01.html">← Chương trong sách</a><a href="../index.html">Mục lục</a><h1>Tìm địa điểm gần</h1></header>
+<section id="player" aria-label="Hoạt hình từng bước">
+<div class="wrap">
+<nav id="parts" aria-label="Các phần"></nav>
+<div id="say" aria-live="polite"><h2></h2><p></p></div>
+<div class="show">
+  <div id="stage" role="img"><svg class="wires" aria-hidden="true"></svg><div id="grid"></div><div id="over" aria-hidden="true"></div></div>
+  <ol id="flow" aria-label="Luồng dữ liệu của bước này"></ol>
+</div>
+</div>
+<div id="play"><div class="wrap">
+  <div class="keys">
+    <button id="first" aria-label="Về đầu"><svg viewBox="0 0 24 24"><path d="M5 5h3v14H5zM20 5v14L9 12z"/></svg></button>
+    <button id="prev" aria-label="Bước trước"><svg viewBox="0 0 24 24"><path d="M17 5v14L6 12z"/></svg></button>
+    <button id="go" aria-label="Phát"></button>
+    <button id="next" aria-label="Bước sau"><svg viewBox="0 0 24 24"><path d="M7 5v14l11-7z"/></svg></button>
+    <button id="redo" aria-label="Chạy lại bước này"><svg viewBox="0 0 24 24"><path d="M12 5V1L6 6l6 5V7a5 5 0 1 1-5 5H5a7 7 0 1 0 7-7z"/></svg></button>
+  </div>
+  <input id="seek" type="range" min="0" value="0" aria-label="Kéo tới bước">
+  <div class="right"><span id="count"></span>
+  <select id="speed" aria-label="Tốc độ"><option value="0.6">0.6×</option><option value="1" selected>1×</option><option value="1.5">1.5×</option><option value="2.5">2.5×</option></select></div>
+</div></div>
+<div class="wrap comps"><h2>Ai làm việc gì</h2><p>Thành phần đang tham gia bước trên màn hình được tô màu.</p><dl></dl></div>
+</section>
+<script>
+const SCENE = (() => {
+  /* 70 quán minh họa, dày ở giữa; mọi con số đếm trên hình đều đếm từ đây */
+  let seed = 11;
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const cloud = [...Array(70)].map((_, i) => { const s = i % 2 ? 50 : 17; return { x: Math.round(50 + (rnd() + rnd() - 1) * s * 1.05), y: Math.round(50 + (rnd() + rnd() - 1) * s * 1.05) }; });
+  const near = (p, x, y, r) => Math.hypot(p.x - x, p.y - y) <= r;
+  const band = (p) => p.y >= 42 && p.y <= 58;
+  const inBand = cloud.filter(band).length, inRing = cloud.filter((p) => near(p, 50, 50, 8)).length;
+  const paint = (f) => cloud.map((p) => ({ ...p, r: 1.3, c: f(p) }));
+
+  /* 9 ô geohash độ dài 5 quanh w7er8, người tìm đứng sát cạnh tây */
+  const CELL = [["w7epz", "w7erb", "w7erc"], ["w7epx", "w7er8", "w7er9"], ["w7epr", "w7er2", "w7er3"]];
+  const cells = (f) => CELL.flatMap((r, j) => r.map((t, i) => [i * 100 / 3, j * 100 / 3, 100 / 3, 100 / 3, f(i, j), t]));
+  const me = { x: 37, y: 50, c: "alt", r: 2.2, t: "tôi" };
+  const shops = [[32, 49.5], [42, 55], [35.5, 56], [55, 38], [60, 60], [61, 42], [8, 60], [20, 8], [45, 8], [88, 8], [80, 40], [90, 60], [10, 72], [44, 74], [60, 92], [85, 92]].map(([x, y]) => ({ x, y, r: 1.6 }));
+  const mine = (p) => p.x > 33.4 && p.x < 66.6 && p.y > 33.4 && p.y < 66.6;
+  const shopsBy = (f) => [me, ...shops.map((p) => ({ ...p, c: f(p) }))];
+
+  /* quadtree nhỏ: mỗi ô chứa tối đa 4 quán, thay cho 100 của chương */
+  const P = [[15, 20], [35, 40], [20, 80], [70, 75], [88, 60], [58, 12], [85, 15], [92, 40], [56, 30], [66, 36], [71, 30], [54, 40], [60, 44], [72, 46]];
+  const R1 = [[0, 0, 50, 50], [50, 0, 50, 50], [0, 50, 50, 50], [50, 50, 50, 50]];
+  const R2 = [[50, 0, 25, 25], [75, 0, 25, 25], [50, 25, 25, 25], [75, 25, 25, 25]];
+  const R3 = [[50, 25, 12.5, 12.5], [62.5, 25, 12.5, 12.5], [50, 37.5, 12.5, 12.5], [62.5, 37.5, 12.5, 12.5]];
+  const dots = (c = "ink") => P.map(([x, y]) => ({ x, y, r: 1.4, c }));
+  const has = ([x, y, w, h]) => P.filter((p) => p[0] >= x && p[0] < x + w && p[1] >= y && p[1] < y + h).length;
+  const kids = (rs, p, pre, hot) => rs.map((r, i) => ({ id: pre + i, p, t: String(has(r)), c: hot === i ? "bad" : "ok" }));
+  const T0 = [{ id: "g", t: "14 quán", c: "bad" }];
+  const T1 = [{ id: "g", t: "14 quán", c: "go" }, ...kids(R1, "g", "a", 1)];
+  const T2 = [{ id: "g", t: "14 quán", c: "go" }, ...kids(R1, "g", "a").map((n, i) => i === 1 ? { ...n, c: "go" } : n), ...kids(R2, "a1", "b", 2)];
+  const T3 = [...T2.map((n) => n.id === "b2" ? { ...n, c: "go" } : n), ...kids(R3, "b2", "c")];
+  const box = (rs, f = () => "ok") => rs.map((r, i) => [...r, f(i)]);
+  const quad = [...box(R1), ...box(R2), ...box(R3)];
+  const open = (names) => T3.map((n) => ({ ...n, c: names.includes(n.id) ? "warn" : "off" }));
+  const q = { x: 65, y: 40, c: "alt", r: 2.2, t: "tôi" };
+  const mark = (on) => [...P.map(([x, y]) => ({ x, y, r: 1.4, c: on.includes(`${x},${y}`) ? "ok" : "ink" })), q];
+  const lit = (n) => [...box(R1, () => "off"), ...box(R2, () => "off"), ...[3, 1, 2, 0].slice(0, n).map((i) => [...R3[i], "warn"])];
+
+  const at42 = (a, b, c, d, g = "go", t = "go") => [{ l: "theo geohash", c: [[a, a === "chưa có" ? "off" : g], [b, b === "chưa có" ? "off" : g]] }, { l: "theo quadtree", c: [[c, c === "chưa có" ? "off" : t], [d, d === "chưa có" ? "off" : t]] }];
+
+  return {
+    id: "v2-ch01", vol: 2, ch: 1, title: "Proximity service", vi: "Tìm địa điểm gần", folder: "vol2/ch01-proximity-service",
+    one: "Chia bản đồ thành ô, giữ chỉ mục **ô → địa điểm** trong RAM của nhiều máy giống hệt nhau, và chỉ tính khoảng cách cho quán trong vài ô quanh người tìm.",
+    search: "Step-by-step animation in Vietnamese of a proximity service: finding nearby places with geohash cells and their eight neighbours, and with a quadtree that splits where places are dense. Shows why a plain latitude-longitude SQL index is wasteful, and how writes reach every in-memory index through a transactional outbox.",
+    comps: [
+      { n: "nginx", k: "lb", on: ["ng"], role: "Đưa lượt tìm `/v1/*` tới LBS, đưa xem chi tiết và ghi `/api/*` tới Place service.", miss: "Thiếu nó: một LBS chết là người đang gọi nó mất dịch vụ." },
+      { n: "LBS", k: "search", on: ["l1", "l2", "lbs"], role: "Giữ **toàn bộ** chỉ mục vị trí trong RAM và trả lời lượt tìm. Mọi bản đều giống nhau.", miss: "Thiếu nó: mỗi lượt tìm lại bắt database lọc hàng chục nghìn dòng." },
+      { n: "Place service", k: "api", on: ["ps"], role: "Đọc chi tiết, nhận mọi thao tác ghi, và chuyển outbox thành sự kiện.", miss: "Thiếu nó: tải ghi và tải tìm trộn vào nhau, không co giãn riêng được." },
+      { n: "PostgreSQL", k: "db", on: ["db", "sq"], role: "Nguồn sự thật: bảng `places` và bảng `outbox`.", miss: "Thiếu nó: LBS khởi động lại không biết nạp chỉ mục từ đâu." },
+      { n: "Redis", k: "cache", on: ["rd"], role: "Hai việc: đệm chi tiết quán, và giữ luồng thay đổi `places:events` cho các LBS đọc.", miss: "Thiếu nó: chỉ mục trong RAM đứng yên ở dữ liệu cũ." },
+    ],
+    boards: {
+      ask: { cols: 4, items: {
+        u: { k: "phone", at: [1, 1], n: "Người tìm", sub: "bán kính 1 km" }, o: { k: "client", at: [1, 2], n: "Chủ quán", sub: "thêm, dời, xóa quán" },
+        app: { k: "api", at: [2, 1, 1, 2], n: "Quanh Đây", v: "chưa có việc" },
+        mp: { w: "map", at: [3, 1, 2, 2], title: "Bản đồ", pts: paint(() => "ink") },
+      } },
+      sql: { cols: 4, items: {
+        u: { k: "phone", at: [1, 1, 1, 2], n: "Người tìm", sub: "lat, lng, 1 km" },
+        sq: { k: "db", at: [2, 1, 1, 2], n: "PostgreSQL", sub: "B-tree trên (lat, lng)", v: "rảnh" },
+        rs: { w: "bars", at: [3, 2, 2, 1], title: "Số dòng phải lọc", rows: [["200 m", 1, "chưa đo"], ["1 km", 1, "chưa đo"], ["5 km", 1, "chưa đo"]] },
+        mp: { w: "map", at: [3, 1, 2, 1], title: "Dữ liệu quán", pts: paint(() => "ink") },
+      } },
+      own: { cols: 4, items: {
+        lbs: { k: "search", at: [1, 1], n: "Máy tìm", sub: "chỉ mở ô của tôi", v: "chưa tìm" },
+        say: { w: "note", at: [4, 1], t: "Quán gần nhất nằm **ngay bên kia vạch**, và bị bỏ sót.", c: "bad", hide: true },
+        mp: { w: "map", at: [2, 1, 2, 1], title: "Bản đồ chia ô", rects: cells(() => "off"), pts: shopsBy(() => "ink") },
+      } },
+      bits: { cols: 5, items: {
+        lbs: { k: "search", at: [1, 1], n: "LBS", sub: "21,03 bắc, 105,85 đông" },
+        bt: { w: "cells", at: [4, 1, 2, 1], title: "Bit đã có", rows: [{ l: "phải, trên là 1; trái, dưới là 0", c: ["", "", "", "", ""] }] },
+        mp: { w: "map", at: [2, 1, 2, 1], title: "Cả thế giới", rects: [[0, 0, 100, 100, "go"]], pts: [{ x: 79.4, y: 38.3, c: "bad", r: 1.6, t: "Hà Nội" }] },
+      } },
+      size: { cols: 2, items: {
+        tb: { w: "table", at: [1, 1], title: "Chuỗi càng dài, ô càng nhỏ", cols: ["Chuỗi", "Cỡ ô", "Bán kính hợp"], rows: [["w7er", "39 × 20 km", "đến khoảng 20 km"], ["w7er8", "4,9 × 4,9 km", "đến khoảng 2 km"], ["w7er8e", "1,2 × 0,6 km", "đến khoảng 500 m"], ["7 ký tự", "153 × 153 m", "đến khoảng 100 m"]] },
+        tr: { w: "tree", at: [2, 1], title: "Chung tiền tố là chung một ô lớn", nodes: [{ id: 1, t: "w7er" }, { id: 2, p: 1, t: "w7er2" }, { id: 3, p: 1, t: "w7er8" }, { id: 4, p: 1, t: "w7er9" }, { id: 5, p: 3, t: "w7er8e" }, { id: 6, p: 3, t: "w7er8s" }] },
+      } },
+      nine: { cols: 4, items: {
+        lbs: { k: "search", at: [1, 1, 1, 2], n: "LBS", sub: "tìm trong 1 km", v: "nhận tọa độ" },
+        ix: { w: "table", at: [4, 1], title: "Chỉ mục theo ô", cols: ["Ô", "Số quán"], rows: [["w7epx", "2"], ["w7er8", "5"], ["w7er9", "2"], ["6 ô khác", "7"]] },
+        mp: { w: "map", at: [2, 1, 2, 2], title: "Ô độ dài 5", rects: cells(() => "off"), pts: shopsBy(() => "ink") },
+        rs: { w: "cells", at: [4, 2], title: "Ứng viên", rows: [{ l: "chưa gom", c: [""] }] },
+      } },
+      quad: { cols: 4, items: {
+        mp: { w: "map", at: [1, 1, 2, 1], title: "Bản đồ, mỗi ô tối đa 4 quán", rects: [[0, 0, 100, 100, "bad"]], pts: dots() },
+        tr: { w: "tree", at: [3, 1, 2, 1], title: "Cây, ghi số quán", nodes: T0 },
+      } },
+      knn: { cols: 4, items: {
+        pq: { w: "cells", at: [1, 1, 1, 2], title: "Hàng đợi ưu tiên", rows: [{ l: "khoảng cách từ tôi tới ô", c: [["gốc: 0", "warn"]] }, { l: "lá đã mở: 0 trong 10", c: [] }] },
+        rs: { w: "cells", at: [4, 1], title: "3 quán gần nhất", rows: [{ l: "khoảng cách tới quán", c: ["", "", ""] }] },
+        mp: { w: "map", at: [2, 1, 2, 2], title: "Các lá đã mở", rects: lit(0), pts: mark([]) },
+        no: { w: "note", at: [4, 2], t: "Ô kế cách **10**, xa hơn quán thứ ba (**9,2**). Dừng.", c: "ok", hide: true },
+      } },
+      cmp: { cols: 2, items: {
+        tb: { w: "table", at: [1, 1, 2, 1], title: "Đo thật: 200.000 quán, tâm Hà Nội, lấy 20 quán", cols: ["Bán kính", "Geohash", "Quadtree", "SQL thuần"], rows: [["200 m", "2,9 ms, 10.494 ứng viên", "0,08 ms, ghé 24 ô", "5,6 ms, lọc 5.283 dòng"], ["1 km", "18,9 ms, 48.924 ứng viên", "0,05 ms, ghé 24 ô", "12,9 ms, lọc 18.276 dòng"], ["5 km", "17,7 ms, 67.763 ứng viên", "0,08 ms, ghé 24 ô", "33,5 ms, lọc 49.530 dòng"]] },
+        a: { w: "note", at: [1, 2], t: "**Geohash**: ô đều nhau, sửa tức thì. Chỗ đông thì mỗi ô quá nhiều quán.", c: "warn" },
+        b: { w: "note", at: [2, 2], t: "**Quadtree**: chỗ đông ô tự nhỏ lại. Đổi lại phải dựng lại cả cây.", c: "ok" },
+      } },
+      sys: { cols: 5, items: {
+        u: { k: "phone", at: [1, 1], n: "Người tìm" }, o: { k: "client", at: [1, 3], n: "Chủ quán", sub: "của quán 42" },
+        ng: { k: "lb", at: [2, 2], n: "nginx", sub: "chia theo đường dẫn" },
+        l1: { k: "search", at: [3, 1], n: "LBS 1", sub: "chỉ mục trong RAM" }, l2: { k: "search", at: [3, 3], n: "LBS 2", sub: "y hệt LBS 1" }, ps: { k: "api", at: [3, 2], n: "Place service", sub: "chi tiết và ghi" },
+        rd: { k: "cache", at: [4, 1], n: "Redis", sub: "đệm, luồng sự kiện" }, db: { k: "db", at: [4, 3], n: "PostgreSQL", sub: "nguồn sự thật" },
+        ix: { w: "cells", at: [5, 1, 1, 2], title: "Ô của quán 42 trong LBS 1 và LBS 2", label: "Ô của quán 42", rows: at42("w7er8", "w7er8", "w7er8", "w7er8", "go") },
+        ob: { w: "cells", at: [5, 3], title: "Bảng outbox", rows: [{ l: "sự kiện chờ gửi", c: ["", "", ""] }] },
+      } },
+      end: { cols: 2, items: {
+        l: { w: "bars", at: [1, 1], title: "Một lượt tìm, trung bình 60 truy vấn khắp các thành phố", rows: [["SQL thuần", 100, "13,0 ms", "bad"], ["Geohash", 40, "5,2 ms", "warn"], ["Quadtree", 1, "0,07 ms", "ok"]] },
+        n: { w: "note", at: [2, 1], t: "**Mở đúng vài ô**, đừng lọc cả thế giới. Nhớ xem cả ô bên cạnh, và luôn tính lại khoảng cách thật.", c: "ok" },
+      } },
+    },
+    steps: [
+      { p: 0, b: "ask", h: "Quanh tôi trong 1 km có quán nào?", t: "Người tìm gửi vĩ độ, kinh độ và bán kính. Hệ thống trả về các quán, gần xếp trước.", flows: [
+        { f: "u", to: "app", m: "lat, lng, 1 km" },
+        { f: "app", to: "mp", m: "tìm trong vòng tròn", c: "alt", set: { mp: { circles: [{ x: 50, y: 50, r: 8, c: "alt" }], pts: paint((p) => near(p, 50, 50, 8) ? "ok" : "off") }, app: { v: `thấy ${inRing} quán` } } },
+        { f: "app", to: "u", m: `${inRing} quán gần nhất`, c: "ok" }] },
+      { p: 0, b: "ask", h: "Tìm thì rất nhiều, sửa thì rất ít", t: "Với 100 triệu người, mỗi người tìm 5 lần mỗi ngày: đỉnh khoảng **17.000 lượt mỗi giây**. Chủ quán cả ngày chỉ sửa vài nghìn lần, và chậm vài giây mới hiện cũng được.", flows: [
+        { f: "u", to: "app", m: "17.000 lượt/giây", n: 9, c: "warn", set: { app: { v: "đọc áp đảo ghi", load: 90 } } }, { f: "o", to: "app", m: "vài nghìn lần/ngày", c: "alt" }] },
+
+      { p: 1, b: "sql", h: "Ý đầu tiên: để database lọc theo tọa độ", t: "Đánh chỉ mục trên (lat, lng) rồi hỏi các quán có vĩ độ và kinh độ nằm trong khoảng. Nghe hợp lý, nhưng B-tree chỉ thu hẹp được **cột đầu**.", flows: [
+        { f: "u", to: "sq", m: "tìm trong 1 km" },
+        { f: "sq", to: "mp", m: "lấy dải vĩ độ", c: "warn", note: "Cả dải ngang được lấy ra, dù quán ở tận đầu kia bản đồ.", set: { sq: { v: `đụng ${inBand} quán` }, mp: { rects: [[0, 42, 100, 16, "warn"]], pts: paint((p) => band(p) ? "bad" : "off"), circles: [{ x: 50, y: 50, r: 8, c: "alt" }] } } },
+        { f: "sq", to: "mp", m: "lọc từng quán", c: "bad", note: "Kinh độ của mọi quán trong dải phải kiểm tra từng cái một.", set: { sq: { v: `đụng ${inBand}, giữ ${inRing}` }, mp: { rects: [[0, 42, 100, 16, "warn"]], pts: paint((p) => near(p, 50, 50, 8) ? "ok" : band(p) ? "bad" : "off"), circles: [{ x: 50, y: 50, r: 8, c: "ok" }] } } }] },
+      { p: 1, b: "sql", h: "Bán kính càng lớn, số dòng bỏ đi càng nhiều", t: "Đo trên 200.000 quán ở tâm Hà Nội. Bán kính 1 km mất **12,9 ms**. Ở 17.000 lượt mỗi giây, đó là khoảng 219 giây tính toán cho mỗi giây trôi qua.", set: { rs: { rows: [["200 m", 11, "5.283 dòng, 5,6 ms", "warn"], ["1 km", 37, "18.276 dòng, 12,9 ms", "bad"], ["5 km", 100, "49.530 dòng, 33,5 ms", "bad"]] } }, flows: [
+        { f: "u", to: "sq", m: "17.000 lượt/giây", n: 9, c: "bad", set: { sq: { v: "không theo kịp", s: "hot", load: 100 } } }] },
+      { p: 1, b: "own", h: "Chia ô rồi chỉ mở ô của mình thì sót", t: "Cách khá hơn: chia bản đồ thành ô, chỉ xem quán cùng ô. Nhưng người tìm đứng sát vạch, còn quán gần nhất lại ở **ô bên cạnh**.", flows: [
+        { f: "lbs", to: "mp", m: "mở ô w7er8", c: "warn", set: { mp: { rects: cells((i, j) => i === 1 && j === 1 ? "go" : "off"), pts: shopsBy((p) => mine(p) ? "go" : "off") }, lbs: { v: "thấy 5 quán trong ô" } } },
+        { f: "lbs", to: "mp", m: "vẽ vòng 1 km", c: "bad", note: "Vòng tròn tràn sang ô w7epx, nơi máy tìm không hề mở.", set: { mp: { rects: cells((i, j) => i === 1 && j === 1 ? "go" : "off"), circles: [{ ...me, r: 7, c: "alt" }], pts: shopsBy((p) => p.x === 32 ? "bad" : mine(p) ? "go" : "off") }, lbs: { v: "sót quán gần nhất", s: "warn" }, say: { hide: false } } }] },
+
+      { p: 2, b: "bits", h: "Geohash: chia đôi thế giới, mỗi lần ghi một bit", t: "Hỏi lần lượt kinh độ rồi vĩ độ: điểm nằm ở nửa nào? Mỗi câu trả lời là một bit, và ô còn lại nhỏ đi một nửa.", flows: [
+        { f: "lbs", to: "mp", m: "kinh độ ≥ 0?", note: "Đúng, ở nửa đông. Ghi 1.", set: { mp: { rects: [[50, 0, 50, 100, "go"]] }, bt: { rows: [{ l: "kinh độ: nửa đông", c: ["1", "", "", "", ""] }] } } },
+        { f: "lbs", to: "mp", m: "vĩ độ ≥ 0?", note: "Đúng, ở nửa bắc. Ghi 1.", set: { mp: { rects: [[50, 0, 50, 50, "go"]] }, bt: { rows: [{ l: "vĩ độ: nửa bắc", c: ["1", "1", "", "", ""] }] } } }] },
+      { p: 2, b: "bits", h: "Đủ 5 bit thì đổi thành một ký tự", t: "`11100` là ký tự **w** trong bảng 32 chữ. Làm tiếp sẽ được `w7`, `w7e`, `w7er`: mỗi ký tự thêm vào chia ô thành 32 ô con.", flows: [
+        { f: "lbs", to: "mp", m: "kinh độ ≥ 90?", note: "Đúng. Ghi 1.", set: { mp: { rects: [[75, 0, 25, 50, "go"]] }, bt: { rows: [{ l: "kinh độ: nửa phải", c: ["1", "1", "1", "", ""] }] } } },
+        { f: "lbs", to: "mp", m: "vĩ độ ≥ 45?", note: "Không, 21,03 nhỏ hơn 45. Ghi 0.", set: { mp: { rects: [[75, 25, 25, 25, "go"]] }, bt: { rows: [{ l: "vĩ độ: nửa dưới", c: ["1", "1", "1", "0", ""] }] } } },
+        { f: "lbs", to: "mp", m: "kinh độ ≥ 135?", c: "ok", note: "Không. Ghi 0, đủ 5 bit: `11100` là w.", set: { mp: { rects: [[75, 25, 12.5, 25, "ok"]] }, bt: { title: "Ký tự đầu tiên: w", rows: [{ l: "11100", c: ["1", "1", "1", "0", "0"].map((x) => [x, "ok"]) }] } } }] },
+      { p: 2, b: "size", h: "Chọn độ dài sao cho ô không nhỏ hơn bán kính", t: "Tìm trong 1 km thì dùng độ dài 5, ô 4,9 km. Nhờ vậy vòng tròn chỉ có thể chạm ô của mình và các ô kề nó. Quán ở gần nhau thường chung tiền tố.", set: { tb: { hl: { 1: "ok" } }, tr: { nodes: [{ id: 1, t: "w7er", c: "go" }, { id: 2, p: 1, t: "w7er2" }, { id: 3, p: 1, t: "w7er8", c: "ok" }, { id: 4, p: 1, t: "w7er9" }, { id: 5, p: 3, t: "w7er8e", c: "ok" }, { id: 6, p: 3, t: "w7er8s", c: "ok" }] } } },
+      { p: 2, b: "nine", h: "Mở ô của mình cùng 8 ô xung quanh", t: "Chỉ mục là một bảng băm: tra tên ô là ra ngay danh sách quán. Chín lần tra gom đủ mọi quán có thể nằm trong vòng tròn.", flows: [
+        { f: "lbs", to: "mp", m: "mã hóa: w7er8", set: { mp: { rects: cells((i, j) => i === 1 && j === 1 ? "go" : "off") }, lbs: { v: "ô của tôi: w7er8" } } },
+        { f: "lbs", to: "mp", m: "thêm 8 ô kề", c: "alt", note: "`w7epx` kề ngay bên trái mà chỉ chung 3 ký tự đầu, nên phải tính ô kề chứ không cắt tiền tố.", set: { mp: { rects: cells((i, j) => i === 1 && j === 1 ? "go" : "alt") } } },
+        { f: "mp", to: "ix", m: "tra 9 tên ô", set: { ix: { hl: { 0: "go", 1: "go", 2: "go", 3: "go" } } } },
+        { f: "ix", to: "rs", m: "16 quán", c: "alt", set: { rs: { rows: [{ l: "16 quán trong 9 ô", c: [["16", "alt"]] }] }, mp: { rects: cells((i, j) => i === 1 && j === 1 ? "go" : "alt"), pts: shopsBy(() => "alt") } } }] },
+      { p: 2, b: "nine", h: "Tính khoảng cách thật rồi lọc", t: "Ô chỉ để loại nhanh. Với từng ứng viên, LBS tính khoảng cách theo mặt cầu (haversine), bỏ quán ngoài 1 km, sắp xếp và cắt lấy số cần.", flows: [
+        { f: "lbs", to: "mp", m: "đo 16 ứng viên", c: "alt", set: { mp: { rects: cells(() => "off"), circles: [{ ...me, r: 7.5, c: "ok" }], pts: shopsBy((p) => near(p, 37, 50, 7.5) ? "ok" : "off") }, rs: { rows: [{ l: "giữ 3, bỏ 13", c: [["3", "ok"]] }] } } },
+        { f: "mp", to: "lbs", m: "3 quán, gần xếp trước", c: "ok", note: "Có cả quán nằm bên ô `w7epx`.", set: { lbs: { v: "thấy 3 quán", s: "good" } } }] },
+      { p: 2, b: "quad", h: "Quadtree: ô nào đông thì chia tiếp ô đó", t: "Geohash chia đều mọi nơi. Quadtree chia theo dữ liệu: ô vượt ngưỡng thì tách làm 4. Chương dùng ngưỡng **100**, hình này dùng 4 cho dễ nhìn.", flows: [
+        { f: "tr", to: "mp", m: "14 > 4, tách", c: "bad", set: { mp: { rects: box(R1, (i) => i === 1 ? "bad" : "ok") }, tr: { nodes: T1 } } },
+        { f: "tr", to: "mp", m: "9 > 4, tách tiếp", c: "bad", note: "Ba ô còn lại đủ thưa nên giữ nguyên, ô to.", set: { mp: { rects: [...box(R1).filter((_, i) => i !== 1), ...box(R2, (i) => i === 2 ? "bad" : "ok")] }, tr: { nodes: T2 } } },
+        { f: "tr", to: "mp", m: "6 > 4, tách tiếp", c: "ok", note: "Không ô nào quá 4 quán nữa. Chỗ đông ô nhỏ, chỗ vắng ô to.", set: { mp: { rects: quad }, tr: { nodes: T3 } } }] },
+      { p: 2, b: "knn", h: "Tìm quán gần nhất: luôn mở ô gần nhất trước", t: "Các ô đứng trong hàng đợi, xếp theo khoảng cách từ tôi tới ô. Mở ô trong thì đẩy 4 ô con vào hàng. Mở lá thì đo từng quán.", flows: [
+        { f: "pq", to: "mp", m: "mở từ gốc tới lá chứa tôi", c: "warn", set: { mp: { rects: lit(1) }, pq: { rows: [{ l: "khoảng cách từ tôi tới ô", c: ["2,5", "2,5", "3,5", ["10", "off"], ["10", "off"], ["...", "off"]] }, { l: "lá đã mở: 1 trong 10", c: [] }] } } },
+        { f: "mp", to: "rs", m: "1 quán", c: "ok", set: { rs: { rows: [{ l: "khoảng cách tới quán", c: [["9,2", "warn"], "", ""] }] }, mp: { rects: lit(1), pts: mark(["72,46"]) } } },
+        { f: "pq", to: "mp", m: "mở hai ô cách 2,5", c: "warn", set: { mp: { rects: lit(3), pts: mark(["72,46"]) }, pq: { rows: [{ l: "khoảng cách từ tôi tới ô", c: ["3,5", ["10", "off"], ["10", "off"], ["...", "off"]] }, { l: "lá đã mở: 3 trong 10", c: [] }] } } },
+        { f: "mp", to: "rs", m: "đủ 3 quán", c: "ok", set: { rs: { rows: [{ l: "khoảng cách tới quán", c: [["4,1", "ok"], ["6,4", "ok"], ["9,2", "ok"]] }] }, mp: { rects: lit(3), pts: mark(["72,46", "66,36", "60,44"]) } } }] },
+      { p: 2, b: "knn", h: "Biết lúc nào được phép dừng", t: "Mọi quán trong một ô đều cách tôi ít nhất bằng khoảng cách tới ô. Ô kế tiếp đã xa hơn quán thứ ba thì không ô nào sau đó thắng được nữa.", flows: [
+        { f: "pq", to: "mp", m: "mở ô cách 3,5", c: "warn", note: "Không có quán nào gần hơn 9,2.", set: { mp: { rects: lit(4), pts: mark(["72,46", "66,36", "60,44"]) }, pq: { rows: [{ l: "khoảng cách từ tôi tới ô", c: [["10", "bad"], ["10", "off"], ["...", "off"]] }, { l: "lá đã mở: 4 trong 10", c: [] }] } } },
+        { f: "mp", to: "rs", m: "chốt 3 quán này", c: "ok", note: "Ô đứng đầu hàng giờ cách 10, không cần mở nữa.", set: { no: { hide: false } } }] },
+      { p: 2, b: "cmp", h: "Ba cách, cùng kết quả, công sức rất khác nhau", t: "Ở phố cổ, 9 ô geohash chứa gần 50.000 quán nên có lúc còn chậm hơn SQL. Quadtree chỉ ghé 24 ô ở mọi bán kính, vì ô tự co và biết dừng sớm.", set: { tb: { hl: { 1: "warn" } } } },
+      { p: 2, b: "sys", h: "Mỗi LBS giữ trọn chỉ mục trong RAM", t: "200 triệu quán chỉ tốn khoảng **5 GB**, vừa một máy. Vậy khỏi chia nhỏ: chạy nhiều LBS giống nhau, máy nào cũng tự trả lời được.", flows: [
+        { f: "u", to: "ng", m: "GET /v1/nearby" }, { f: "ng", to: "l1", m: "chọn một LBS bất kỳ" },
+        { f: "l1", to: "l1", m: "mở ô, đo, sắp xếp", c: "alt", note: "Không hỏi database, không hỏi Redis." },
+        { f: "l1", to: "ng", m: "danh sách quán", c: "ok" }, { f: "ng", to: "u", m: "danh sách quán", c: "ok" }] },
+      { p: 2, b: "sys", h: "Xem chi tiết đi đường khác, có đệm", t: "Bấm vào một quán thì hỏi Place service. Lần đầu đọc database rồi cất vào Redis 300 giây, lần sau trả ngay từ Redis.", flows: [
+        { f: "u", to: "ng", m: "xem quán 42" }, { f: "ng", to: "ps", m: "/api/places/42" },
+        { f: "ps", to: "rd", m: "GET: không có", c: "warn" }, { f: "ps", to: "db", m: "SELECT", c: "alt" },
+        { f: "ps", to: "rd", m: "SET, sống 300 giây", c: "ok" }, { f: "ps", to: "ng", m: "chi tiết quán", c: "ok" }] },
+      { p: 2, b: "sys", h: "Dời quán: ghi dữ liệu và ghi việc phải báo, cùng lúc", t: "Quán 42 chuyển sang ô `w7er9`. Place service sửa bảng `places` và thêm một dòng vào `outbox` trong **cùng một giao dịch**: hoặc có cả hai, hoặc không có gì.", flows: [
+        { f: "o", to: "ng", m: "PATCH tọa độ mới" }, { f: "ng", to: "ps", m: "PATCH" },
+        { f: "ps", to: "db", m: "UPDATE + INSERT, COMMIT", c: "alt", set: { ob: { rows: [{ l: "1 sự kiện chờ gửi", c: [["quán 42", "warn"], "", ""] }] } } },
+        { f: "ps", to: "rd", m: "DEL place:42", note: "Bỏ bản chi tiết cũ trong đệm." }, { f: "ps", to: "ng", m: "200", c: "ok", note: "Trả lời ngay, chưa cần LBS nào biết." }] },
+      { p: 2, b: "sys", h: "Sự kiện tới mọi LBS, geohash đổi ngay", t: "Việc chuyển outbox chạy riêng. Sửa geohash chỉ là bỏ số 42 khỏi ô cũ, thêm vào ô mới, nên làm được ngay khi nhận tin.", flows: [
+        { f: "ps", to: "db", m: "đọc outbox", note: "`SKIP LOCKED`: hai bản Place service không lấy trùng một dòng." },
+        { f: "ps", to: "rd", m: "XADD places:events", c: "alt" },
+        { f: "ps", to: "db", m: "xóa dòng đã gửi", set: { ob: { rows: [{ l: "đã gửi hết", c: ["", "", ""] }] } } },
+        { f: "rd", to: "l1", m: "42 → w7er9", c: "ok" }, { f: "rd", to: "l2", m: "42 → w7er9", c: "ok", w: true, set: { ix: { rows: at42("w7er9", "w7er9", "w7er8", "w7er8", "ok", "warn") } } }] },
+      { p: 2, b: "sys", h: "Quadtree chờ tới lần dựng lại", t: "Cây khó sửa khi nhiều luồng đang đọc. Mỗi LBS dựng hẳn cây mới ở luồng riêng rồi tráo vào, 30 giây một lần trên k8s. Dựng 200.000 quán mất khoảng 30 ms.", flows: [
+        { f: "l1", to: "l1", m: "dựng cây mới, tráo", c: "alt" }, { f: "l2", to: "l2", m: "dựng cây mới, tráo", c: "alt", w: true, note: "Trong lúc dựng, cây cũ vẫn trả lời.", set: { ix: { rows: at42("w7er9", "w7er9", "w7er9", "w7er9", "ok", "ok") } } }] },
+
+      { p: 3, b: "sys", reset: true, h: "Redis sập đúng lúc chủ quán đang sửa", t: "Không gửi được sự kiện, nhưng dòng outbox vẫn nằm trong PostgreSQL. Redis lên lại là gửi tiếp, LBS thì nạp lại từ PostgreSQL để không hổng chỗ nào.", set: { rd: { s: "down", v: "không trả lời" } }, flows: [
+        { f: "o", to: "ng", m: "PATCH quán 42" }, { f: "ng", to: "ps", m: "PATCH" },
+        { f: "ps", to: "db", m: "UPDATE + INSERT, COMMIT", c: "alt", note: "Việc ghi vẫn thành công.", set: { ob: { rows: [{ l: "vẫn còn đây", c: [["quán 42", "warn"], "", ""] }] } } },
+        { f: "ps", to: "rd", m: "XADD", x: true, c: "bad", note: "Thử lại sau mỗi giây. Chỉ mục tạm cũ, nhưng tìm vẫn chạy.", set: { ix: { rows: at42("w7er8", "w7er8", "w7er8", "w7er8", "warn", "warn") } } }] },
+      { p: 3, b: "sys", reset: true, h: "Chết sau khi gửi, trước khi xóa dòng", t: "Sự kiện sẽ được gửi **hai lần**. Không sao: áp sự kiện là ghi đè theo số quán, làm hai lần vẫn ra một kết quả.", set: { ob: { rows: [{ l: "đã gửi, chưa kịp xóa", c: [["quán 42", "warn"], "", ""] }] } }, flows: [
+        { f: "ps", to: "rd", m: "XADD lần 1", c: "alt" }, { f: "rd", to: "l1", m: "42 → w7er9", c: "ok", set: { ix: { rows: at42("w7er9", "w7er8", "w7er8", "w7er8", "ok") }, ps: { s: "down", v: "chết giữa chừng" } } }, { f: "rd", to: "l2", m: "42 → w7er9", c: "ok", w: true, set: { ix: { rows: at42("w7er9", "w7er9", "w7er8", "w7er8", "ok") } } },
+        { f: "ps", to: "rd", m: "XADD lần 2", c: "warn", note: "Bản Place service khác thấy dòng còn đó nên gửi lại.", set: { ps: { s: "good", v: "bản khác làm tiếp" }, ob: { rows: [{ l: "đã gửi hết", c: ["", "", ""] }] } } },
+        { f: "rd", to: "l1", m: "42 → w7er9 (lặp)", c: "off" }, { f: "rd", to: "l2", m: "42 → w7er9 (lặp)", c: "off", w: true, note: "Ô không đổi gì." }] },
+      { p: 3, b: "sys", reset: true, h: "LBS mới vào mà không hụt thay đổi nào", t: "LBS 2 nhớ vị trí cuối của luồng **trước**, rồi mới nạp toàn bộ quán. Thay đổi xảy ra giữa lúc nạp sẽ được đọc lại từ vị trí đó.", set: { l2: { s: "off", v: "đang khởi động" }, ix: { rows: at42("w7er8", "chưa có", "w7er8", "chưa có", "go") } }, flows: [
+        { f: "l2", to: "rd", m: "vị trí cuối? 0-900", note: "XREVRANGE lấy mã sự kiện mới nhất (mã 900 là ví dụ)." }, { f: "db", to: "l2", m: "nạp mọi quán", c: "alt", set: { ix: { rows: at42("w7er8", "w7er8", "w7er8", "w7er8", "go") } } },
+        { f: "ps", to: "rd", m: "sự kiện 0-901", c: "warn", note: "Chủ quán dời quán 42 đúng lúc LBS 2 đang nạp." },
+        { f: "rd", to: "l2", m: "mọi thứ sau 0-900", c: "ok", note: "XREAD trả về 0-901.", set: { ix: { rows: at42("w7er9", "w7er9", "w7er8", "w7er8", "ok") }, l2: { s: "good", v: "sẵn sàng" } } }] },
+
+      { p: 4, b: "end", h: "Điều cần giữ lại", t: "Bài toán gần xa trở nên dễ khi đổi câu hỏi: từ **quán nào gần tôi** thành **ô nào chạm vào vòng tròn của tôi**." },
+    ],
+    book: {
+      nums: [["17.000", "lượt tìm mỗi giây lúc đỉnh (100 triệu người, 5 lần mỗi ngày)"], ["5 GB", "chỉ mục vị trí của 200 triệu quán, vừa RAM một máy"], ["9 ô", "ô của mình và 8 ô kề"], ["100", "số điểm tối đa trong một lá quadtree"], ["30 giây", "chu kỳ dựng lại quadtree trên k8s"]],
+      ask: ["Đưa tọa độ và bán kính, nhận danh sách quán xếp theo khoảng cách.", "Đọc nhiều hơn ghi rất nhiều lần.", "Quán mới sửa hiện chậm vài giây cũng được.", "Chủ quán thêm, dời, xóa quán của mình mà không mất thay đổi nào."],
+      naive: [
+        ["B-tree trên (lat, lng)", "Chỉ thu hẹp theo vĩ độ, 1 km đã phải lọc 18.276 dòng", "Chỉ mục theo ô: geohash hoặc quadtree"],
+        ["Chia ô, chỉ mở ô của mình", "Đứng sát vạch thì sót quán ngay bên kia", "Mở thêm 8 ô kề"],
+        ["Coi chung tiền tố là gần nhau, khác là xa", "Hai điểm cách 2 mét qua xích đạo có ký tự đầu khác hẳn", "Tính ô kề từ tọa độ, rồi đo khoảng cách thật"],
+        ["Ghi database xong mới gửi Redis", "Chết giữa hai việc là LBS không bao giờ biết", "Outbox trong cùng giao dịch"],
+      ],
+      flow: [
+        ["Tìm quanh đây (geohash)", ["Chọn độ dài: ô nhỏ nhất mà mỗi cạnh vẫn không dưới bán kính", "Mã hóa tâm, tính 8 ô kề", "Gom quán trong 9 ô từ bảng băm", "Đo haversine, lọc, sắp xếp, cắt"]],
+        ["Tìm k gần nhất (quadtree)", ["Đẩy gốc vào hàng đợi ưu tiên", "Lấy ô gần nhất: ô trong thì đẩy 4 con, lá thì đo từng quán", "Dừng khi ô kế xa hơn quán thứ k hoặc ngoài bán kính"]],
+        ["Sửa một quán", ["Giao dịch: sửa `places`, thêm `outbox`", "Xóa đệm `place:{id}`, trả 200", "Chuyển outbox sang `places:events`, rồi xóa dòng", "Mọi LBS đổi ô geohash ngay, quadtree đợi lần dựng kế"]],
+      ],
+      why: [
+        ["Nhân bản cả chỉ mục, không chia nhỏ", "Máy nào cũng trả lời trọn vẹn, thêm máy là thêm sức", "Mỗi máy tốn đủ 5 GB; vài tỉ điểm thì phải chia theo tiền tố"],
+        ["Geohash", "Đơn giản, sửa tức thì, dễ chia theo tiền tố", "Chỗ đông phải đo gần 50.000 quán"],
+        ["Quadtree", "Ô tự co theo mật độ, ghé khoảng 20 ô", "Dựng lại cả cây, quán mới hiện chậm hơn"],
+        ["Tách LBS khỏi Place service", "Tải tìm và tải ghi co giãn riêng", "Chỉ mục trễ hơn database một chút"],
+        ["Outbox và luồng sự kiện", "Không mất thay đổi", "Có thể gửi lặp, nên bên nhận phải ghi đè được"],
+      ],
+      fail: [["Một LBS chết", "nginx chuyển sang bản còn lại, bản nào cũng đủ dữ liệu"], ["Redis chết", "Ghi vẫn thành công, dòng nằm chờ trong outbox; LBS nạp lại từ PostgreSQL"], ["Place service chết sau XADD", "Sự kiện gửi lại lần hai, áp lặp vô hại"], ["LBS đang khởi động", "`/healthz` trả 503 tới khi nạp xong nên chưa nhận lượt tìm"], ["Thay đổi trong lúc LBS nạp", "Đọc lại từ vị trí luồng đã nhớ trước khi nạp"]],
+      terms: [["Geohash", "chuỗi ký tự đặt tên cho một ô trên bản đồ, càng dài ô càng nhỏ"], ["Quadtree", "cây mà mỗi ô quá đông thì tách thành 4 ô con"], ["Haversine", "công thức đo khoảng cách theo mặt cầu"], ["Outbox", "bảng ghi việc cần báo, nằm chung giao dịch với dữ liệu"], ["Cache-aside", "đọc đệm trước, không có thì đọc database rồi cất vào"]],
+      remember: ["Ô để loại nhanh, khoảng cách thật để quyết định.", "Luôn mở **cả 8 ô kề**.", "Geohash chia đều, quadtree chia theo mật độ.", "Chỉ mục 5 GB: nhân bản, đừng chia nhỏ.", "Quadtree dừng khi ô kế xa hơn kết quả thứ k.", "Ghi dữ liệu và ghi việc cần báo trong **một giao dịch**."],
+      qa: [
+        ["Cho ví dụ hai điểm gần nhau mà tiền tố khác hẳn.", "Hai điểm cách nhau 2 mét ở hai bên xích đạo, kinh độ 105: một điểm bắt đầu bằng w, điểm kia bằng q. Vì vậy phải tính ô kề từ tọa độ."],
+        ["Bán kính nhỏ hơn ô nhiều thì geohash lãng phí ở đâu?", "Chín ô phủ rộng hơn vòng tròn rất nhiều mà quán nào trong đó cũng phải đo. Có thể dùng ô mịn hơn và lấy nhiều vòng ô kề hơn."],
+        ["Vì sao số ô quadtree phải ghé gần như không đổi theo bán kính?", "Vì nó dừng ngay khi đủ k quán gần nhất. Ở chỗ đông, vài lá nhỏ quanh tâm đã đủ 20 quán, bán kính lớn hơn cũng không cần mở thêm."],
+        ["LBS nạp database trước rồi mới đọc vị trí cuối của luồng thì sao?", "Thay đổi xảy ra giữa hai việc không có trong dữ liệu đã nạp, cũng nằm trước vị trí bắt đầu đọc. Nó mất cho tới lần nạp lại sau."],
+        ["Khi nào phải chia nhỏ chỉ mục?", "Khi nó không còn vừa RAM một máy, chẳng hạn vài tỉ điểm. Lúc đó chia theo tiền tố geohash."],
+      ],
+    },
+  };
+})();
+/* The player. SCENE (tools/book/scenes/*.js) is plain data: boards say where things stand, steps say what
+   changes and which messages travel. State is cumulative while consecutive steps stay on one board. */
+{
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+const md = (s) => esc(s).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
+const PARTS = [["Bài toán", "ink"], ["Cách nghĩ thông thường", "bad"], ["Thiết kế", "go"], ["Khi có sự cố", "warn"], ["Cần nhớ", "ok"]];
+const ICON = {
+  client: ["ink", "M4 5h16v11H4zM2 19h20"], phone: ["ink", "M7 2h10v20H7zM11 18.5h2"], user: ["ink", "M12 4a4 4 0 1 1 0 8 4 4 0 0 1 0-8zM4 21c0-5 4-6.500 8-6.500s8 1.500 8 6.500"],
+  lb: ["run", "M12 6v4M12 10L5 16M12 10l7 6M12 10v6M10 2h4v4h-4zM3 16h4v5H3zM10 16h4v5h-4zM17 16h4v5h-4z"], api: ["run", "M4 4h16v7H4zM4 13h16v7H4zM8 7.500h.01M8 16.500h.01M12 7.500h5M12 16.500h5"],
+  worker: ["run", "M12 8a4 4 0 1 1 0 8 4 4 0 0 1 0-8zM12 2v4M12 18v4M2 12h4M18 12h4M5 5l3 3M16 16l3 3M19 5l-3 3M8 16l-3 3"], search: ["run", "M10 4a6 6 0 1 1 0 12 6 6 0 0 1 0-12zM15 15l6 6"],
+  lock: ["run", "M6 11h12v9H6zM8 11V8a4 4 0 0 1 8 0v3"], clock: ["run", "M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18zM12 7v5l3 3"], chart: ["run", "M4 20V10M10 20V4M16 20v-8M3 20h18"],
+  db: ["data", "M4 6c0-4 16-4 16 0v12c0 4-16 4-16 0zM4 6c0 4 16 4 16 0M4 12c0 4 16 4 16 0"], cache: ["data", "M13 2L5 14h6l-1 8 8-12h-6z"], store: ["data", "M4 6h16l-2 14H6zM4 6c0-3 16-3 16 0"], file: ["data", "M6 3h8l4 4v14H6zM14 3v4h4"],
+  queue: ["queue", "M3 7h18v10H3zM9 7v10M15 7v10"], bell: ["queue", "M6 17V11a6 6 0 0 1 12 0v6zM4 17h16M10 20h4"], mail: ["queue", "M3 6h18v12H3zM3 6l9 7 9-7"],
+  cdn: ["out", "M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18zM3 12h18M12 3c5 5 5 13 0 18M12 3c-5 5-5 13 0 18"], ext: ["out", "M7 18h10a4 4 0 0 0 1-8 6 6 0 0 0-11-1 4.500 4.500 0 0 0 0 9z"], pin: ["out", "M12 21s7-7 7-12a7 7 0 0 0-14 0c0 5 7 12 7 12zM12 7a2 2 0 1 1 0 4 2 2 0 0 1 0-4z"], money: ["out", "M3 6h18v12H3zM12 9a3 3 0 1 1 0 6 3 3 0 0 1 0-6zM6 9v.01M18 15v.01"],
+};
+const icon = (k) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICON[k][1]}"/></svg>`;
+const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+/* ---- widgets: state object -> HTML ---- */
+const tone = (c) => c ? `t-${c}` : "";
+const head = (s) => s.title ? `<h4>${md(s.title)}</h4>` : "";
+const pair = (x) => Array.isArray(x) ? x : [x, x === "" ? "off" : "go"];
+const W = {
+  node: (s) => `<div class="node k-${ICON[s.k][0]} ${s.s ? "s-" + s.s : ""}">${icon(s.k)}<b>${esc(s.n)}</b>${s.sub ? `<small>${esc(s.sub)}</small>` : ""}${s.v ? `<span class="v">${esc(s.v)}</span>` : ""}${s.load !== undefined ? `<div class="load"><i style="width:${Math.min(100, s.load)}%"></i></div>` : ""}</div>`,
+  table: (s) => `<div class="box">${head(s)}<table>${s.cols ? `<tr>${s.cols.map((c) => `<th>${esc(c)}</th>`).join("")}</tr>` : ""}${s.rows.map((r, i) => `<tr class="${tone((s.hl || {})[i])}">${r.map((c) => `<td>${esc(String(c).length < 6 ? String(c).replace(/ /g, "\u00a0") : c)}</td>`).join("")}</tr>`).join("").replace(/ class=""/g, "")}</table></div>`,
+  bars: (s) => `<div class="box">${head(s)}${s.rows.map(([l, v, t, c]) => `<div class="bar ${tone(c || "go")}"><span>${esc(l)}</span><em>${esc(t)}</em><i style="--w:${Math.max(1, Math.min(100, v))}%"></i></div>`).join("")}</div>`,
+  cells: (s) => `<div class="box">${head(s)}${s.rows.map((r) => `<div class="cells">${r.l ? `<span>${esc(r.l)}</span>` : ""}${r.c.map(pair).map(([t, c]) => `<b class="${tone(c)}">${esc(t)}</b>`).join("")}</div>`).join("")}</div>`,
+  code: (s) => `<div class="box">${head(s)}<pre>${esc(s.t)}</pre></div>`,
+  note: (s) => `<div class="note ${tone(s.c || "go")}"><div>${md(s.t)}</div></div>`,
+  time: (s) => {
+    const at = (x) => (x - s.from) / (s.to - s.from) * 100, lanes = s.lanes || [""];
+    return `<div class="box">${head(s)}<div class="time">${lanes.map((l, i) => `<div class="lane ${l ? "named" : ""}">${l ? `<small>${esc(l)}</small>` : ""}${(s.spans || []).filter((x) => (x.lane || 0) === i).map((x) => `<div class="sp ${tone(x.c || "go")}" style="left:${at(x.a)}%;width:${at(x.b) - at(x.a)}%">${esc(x.t)}</div>`).join("")}${(s.marks || []).filter((x) => (x.lane || 0) === i).map((x) => `<div class="mk ${tone(x.c || "go")}" style="left:${at(x.at)}%">${esc(x.t)}</div>`).join("")}</div>`).join("")}<div class="ax">${(s.ticks || [s.from, s.to]).map((x) => `<span>${esc(x)}</span>`).join("")}</div></div></div>`;
+  },
+  ring: (s) => {
+    const p = (a, r) => [150 + r * Math.sin(a * Math.PI / 180), 125 - r * Math.cos(a * Math.PI / 180)];
+    const arc = ({ a, b, c }) => { const [x, y] = p(a, 88), [u, v] = p(b, 88); return `<path class="${tone(c || "go")}" d="M${x} ${y}A88 88 0 ${(b - a + 360) % 360 > 180 ? 1 : 0} 1 ${u} ${v}" fill="none" stroke="var(--c)" stroke-width="9" opacity=".45"/>`; };
+    return `<div class="box">${head(s)}<svg class="ring" viewBox="0 0 300 250"><circle cx="150" cy="125" r="88" fill="none" stroke="var(--line)" stroke-width="3"/>${(s.arcs || []).map(arc).join("")}${(s.nodes || []).map((n) => { const [x, y] = p(n.a, 88), [u, v] = p(n.a, 113); return `<g class="${tone(n.c || "go")}"><circle style="cx:${x}px;cy:${y}px" r="11" fill="var(--c)"/><text x="${u + 12 * Math.sin(n.a * Math.PI / 180)}" y="${v}" font-size="14">${esc(n.t)}</text></g>`; }).join("")}${(s.keys || []).map((k) => { const [x, y] = p(k.a, 88), [u, v] = p(k.a, 64); return `<g class="${tone(k.c || "ink")}"><rect x="${x - 5}" y="${y - 5}" width="10" height="10" fill="var(--c)" stroke="var(--bg)"/><text x="${u}" y="${v}" font-size="13">${esc(k.t)}</text></g>`; }).join("")}</svg></div>`;
+  },
+  map: (s) => {
+    const n = s.n || 0, g = [...Array(Math.max(0, n - 1))].map((_, i) => (i + 1) * 100 / n);
+    return `<div class="box">${head(s)}<svg class="map" viewBox="-1 -1 102 102">${(s.hl || []).map(([c, r, t]) => `<rect class="${tone(t || "go")}" x="${c * 100 / n}" y="${r * 100 / n}" width="${100 / n}" height="${100 / n}" fill="var(--c)" opacity=".22"/>`).join("")}<rect x="0" y="0" width="100" height="100" fill="none" stroke="var(--ink)" stroke-width=".7"/>${g.map((x) => `<path d="M${x} 0V100M0 ${x}H100" stroke="var(--line)" stroke-width=".4"/>`).join("")}${(s.rects || []).map(([x, y, w, h, c, t]) => `<g class="${tone(c || "off")}"><rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${c && c !== "off" ? "color-mix(in srgb, var(--c) 18%, transparent)" : "none"}" stroke="var(--c)" stroke-width=".6"/>${t ? `<text x="${x + w / 2}" y="${y + h / 2}" font-size="5">${esc(t)}</text>` : ""}</g>`).join("")}${(s.lines || []).map((l) => `<path class="${tone(l.c || "go")}" d="M${l.p.map((q) => q.join(" ")).join("L")}" fill="none" stroke="var(--c)" stroke-width="${l.w || 1.3}" stroke-linejoin="round" ${l.dash ? 'stroke-dasharray="3 2"' : ""}/>`).join("")}${(s.circles || []).map((c) => `<circle class="${tone(c.c || "go")}" style="cx:${c.x}px;cy:${c.y}px" r="${c.r}" fill="var(--c)" fill-opacity=".1" stroke="var(--c)" stroke-width=".7"/>`).join("")}${(s.pts || []).map((q) => `<g class="${tone(q.c || "ink")}"><circle style="cx:${q.x}px;cy:${q.y}px" r="${q.r || 2}" fill="var(--c)"/>${q.t ? `<text x="${Math.min(92, Math.max(8, q.x))}" y="${q.y < 8 ? q.y + 6 : q.y - 5}" font-size="5">${esc(q.t)}</text>` : ""}</g>`).join("")}</svg></div>`;
+  },
+  tree: (s) => {
+    const kids = (id) => s.nodes.filter((n) => (n.p ?? null) === id), pos = {}, wide = (n) => Math.max(26, String(n.t).length * 7.4 + 14);
+    let x = 0, deep = 0;
+    const walk = (n, d) => { deep = Math.max(deep, d); const k = kids(n.id); if (!k.length) { pos[n.id] = [x + wide(n) / 2, d]; x += wide(n) + 10; } else { const from = x; k.forEach((c) => walk(c, d + 1)); const mid = (pos[k[0].id][0] + pos[k[k.length - 1].id][0]) / 2; pos[n.id] = [Math.max(mid, from + wide(n) / 2), d]; x = Math.max(x, pos[n.id][0] + wide(n) / 2 + 10); } };
+    kids(null).forEach((n) => walk(n, 0));
+    const y = (d) => 16 + d * 48, w = Math.max(200, x);
+    return `<div class="box">${head(s)}<svg class="tree" viewBox="0 0 ${w} ${y(deep) + 16}" style="max-width:${w * 1.15}px">${s.nodes.filter((n) => n.p !== undefined && n.p !== null).map((n) => `<path class="${tone(n.c || "off")}" d="M${pos[n.p][0]} ${y(pos[n.p][1]) + 13}L${pos[n.id][0]} ${y(pos[n.id][1]) - 13}" stroke="var(--c)" stroke-width="${n.c && n.c !== "off" ? 2.5 : 1.3}"/>`).join("")}${s.nodes.map((n) => { const [a, d] = pos[n.id], v = wide(n); return `<g class="${tone(n.c || "off")}"><rect x="${a - v / 2}" y="${y(d) - 13}" width="${v}" height="26" rx="7" fill="${n.c && n.c !== "off" ? "color-mix(in srgb, var(--c) 20%, var(--bg))" : "var(--bg)"}" stroke="var(--c)" stroke-width="1.6"/><text x="${a}" y="${y(d)}" font-size="13">${esc(n.t)}</text></g>`; }).join("")}</svg></div>`;
+  },
+  line: (s) => {
+    const px = (i, n) => 4 + i * 192 / (n - 1), py = (v) => 92 - v / s.max * 84;
+    return `<div class="box">${head(s)}<svg viewBox="0 0 200 100"><path d="M4 6V92H198" fill="none" stroke="var(--ink)" stroke-width="1"/>${s.mark ? `<path class="t-bad" d="M4 ${py(s.mark.y)}H198" stroke="var(--c)" stroke-dasharray="4 3"/><text x="196" y="${py(s.mark.y) - 6}" font-size="7.5" style="text-anchor:end">${esc(s.mark.t)}</text>` : ""}${s.series.map((l) => `<path class="${tone(l.c || "go")}" d="M${l.pts.map((v, i) => `${px(i, l.pts.length)} ${py(v)}`).join("L")}" fill="none" stroke="var(--c)" stroke-width="2.2" stroke-linejoin="round"/>`).join("")}</svg><div class="cells">${s.series.filter((l) => l.t).map((l) => `<b class="${tone(l.c || "go")}">${esc(l.t)}</b>`).join("")}</div></div>`;
+  },
+};
+const draw = (s) => W[s.w || "node"](s);
+
+/* Replace only what differs, so that widths and positions can glide. */
+function morph(a, b) {
+  if (a.nodeType !== b.nodeType || a.nodeName !== b.nodeName) return a.replaceWith(b.cloneNode(true));
+  if (a.nodeType === 3) { if (a.data !== b.data) a.data = b.data; return; }
+  for (const { name } of [...a.attributes]) if (!b.hasAttribute(name)) a.removeAttribute(name);
+  for (const { name, value } of [...b.attributes]) if (a.getAttribute(name) !== value) a.setAttribute(name, value);
+  const x = [...a.childNodes], y = [...b.childNodes];
+  y.forEach((n, i) => x[i] ? morph(x[i], n) : a.append(n.cloneNode(true)));
+  x.slice(y.length).forEach((n) => n.remove());
+}
+
+/* ---- state of every step: before (when it opens) and after (all its messages delivered) ---- */
+const steps = SCENE.steps, frames = [];
+const patch = (state, set) => { const out = { ...state }; for (const [id, p] of Object.entries(set || {})) out[id] = { ...out[id], ...p }; return out; };
+steps.forEach((s, i) => {
+  const base = i && steps[i - 1].b === s.b && !s.reset ? frames[i - 1].after : SCENE.boards[s.b].items;
+  const before = patch(base, s.set);
+  let after = before;
+  for (const f of s.flows || []) after = patch(after, f.set);
+  frames.push({ before, after });
+});
+
+const standalone = document.body.classList.contains("solo");
+let at = 0, playing = false, frozen = false, board = null, els = {}, clock = 0, last = 0, live = null, handle = 0;
+const speed = () => Number($("speed").value);
+
+/* ---- layout: a grid as written on wide stages; on narrow ones each column becomes a row ---- */
+function place(name) {
+  const b = SCENE.boards[name], grid = $("grid"), narrow = $("stage").clientWidth < 620;
+  grid.innerHTML = "";
+  els = {};
+  grid.style.gridTemplateColumns = `repeat(${narrow ? 12 : b.cols}, minmax(0, 1fr))`;
+  grid.style.gap = narrow ? "38px 10px" : b.cols > 5 ? "34px 40px" : "";
+  const all = Object.entries(b.items);
+  for (const [id, s] of all) {
+    const e = document.createElement("div");
+    e.className = "it";
+    e.innerHTML = draw(s);
+    if (!narrow) { const [c, r, cs = 1, rs = 1] = s.at; e.style.gridArea = `${r} / ${c} / span ${rs} / span ${cs}`; }
+    els[id] = e;
+    grid.append(e);
+  }
+  if (!narrow) return;
+  let row = 1;
+  for (let c = 1; c <= b.cols; c++) {
+    const here = all.filter(([, s]) => s.at[0] === c).sort((x, y) => x[1].at[1] - y[1].at[1]);
+    const nodes = here.filter(([, s]) => !s.w);
+    // Neighbours that talk to each other need room for the line: two stand apart, three stand in a column.
+    const ids = nodes.map(([id]) => id), talk = steps.some((s) => s.b === name && (s.flows || []).some((f) => f.f !== f.to && ids.includes(f.f) && ids.includes(f.to)));
+    const per = talk && nodes.length > 2 ? 1 : 3;
+    for (let i = 0; i < nodes.length; i += per) {
+      const few = nodes.slice(i, i + per), span = few.length === 1 ? 6 : talk ? 5 : 12 / few.length;
+      few.forEach(([id], k) => { els[id].style.gridArea = `${row} / ${few.length === 1 ? 4 : talk ? 1 + k * 7 : 1 + k * span} / span 1 / span ${span}`; });
+      row++;
+    }
+    for (const [id] of here.filter(([, s]) => s.w)) els[id].style.gridArea = `${row++} / 1 / span 1 / span 12`;
+  }
+}
+function fill(state) {
+  for (const [id, e] of Object.entries(els)) {
+    const s = state[id], html = draw(s);
+    if (e.dataset.html !== html) { e.dataset.html = html; const t = document.createElement("template"); t.innerHTML = html; morph(e.firstElementChild, t.content.firstElementChild); }
+    e.classList.toggle("gone", !!s.hide);
+  }
+}
+/* Give everything the height of its tallest state, so that nothing jumps between steps. */
+function measure() {
+  const say = $("say"), flow = $("flow");
+  say.style.minHeight = flow.style.minHeight = $("stage").style.minHeight = "";
+  let hs = 0, hf = 0, hg = 0;
+  const need = {};
+  for (const [name] of Object.entries(SCENE.boards)) {
+    place(name);
+    const high = {};
+    steps.forEach((s, i) => {
+      if (s.b !== name) return;
+      for (const st of [frames[i].before, frames[i].after]) { fill(st); for (const id in els) high[id] = Math.max(high[id] || 0, els[id].firstElementChild.offsetHeight); }
+    });
+    need[name] = high;
+    for (const id in els) els[id].style.minHeight = high[id] + "px";
+    hg = Math.max(hg, $("grid").scrollHeight);
+  }
+  steps.forEach((s, i) => { words(i); hs = Math.max(hs, say.offsetHeight); hf = Math.max(hf, flow.offsetHeight); });
+  say.style.minHeight = hs + "px";
+  flow.style.minHeight = hf + "px";
+  if ($("stage").clientWidth >= 620) $("stage").style.minHeight = Math.min(430, hg + 52) + "px";
+  measure.need = need;
+  board = null;
+}
+
+/* ---- wires ---- */
+const box = (id) => { const g = $("stage").getBoundingClientRect(), r = els[id].firstElementChild.getBoundingClientRect(); return { x: r.left - g.left, y: r.top - g.top, w: r.width, h: r.height }; };
+const mid = (r) => [r.x + r.w / 2, r.y + r.h / 2];
+function clip(r, [tx, ty], gap, [ox, oy]) {
+  const [mx, my] = mid(r), cx = mx + ox, cy = my + oy, dx = tx - cx, dy = ty - cy;
+  const kx = dx ? ((dx > 0 ? r.x + r.w : r.x) - cx) / dx : Infinity, ky = dy ? ((dy > 0 ? r.y + r.h : r.y) - cy) / dy : Infinity;
+  const k = Math.min(kx, ky), len = Math.hypot(dx, dy) || 1;
+  return [cx + dx * k + dx / len * gap, cy + dy * k + dy / len * gap];
+}
+function route(from, to, off, state) {
+  const a = box(from), b = box(to), [ax, ay] = mid(a), [bx, by] = mid(b), len = Math.hypot(bx - ax, by - ay) || 1;
+  if (from === to) return { d: `M${a.x + 14} ${a.y - 2}Q${ax} ${a.y - 26} ${a.x + a.w - 14} ${a.y - 2}`, self: true };
+  const nx = -(by - ay) / len, ny = (bx - ax) / len, S = $("stage");
+  const others = Object.keys(els).filter((id) => id !== from && id !== to && !state[id].hide).map(box);
+  // Bend around the middle of the gap, not of the centres: a wide panel would otherwise swallow the bend.
+  const u = clip(a, [bx, by], 0, [0, 0]), v = clip(b, [ax, ay], 0, [0, 0]), hx = (u[0] + v[0]) / 2, hy = (u[1] + v[1]) / 2;
+  let best = null;
+  for (const bend of [0, 45, -45, 90, -90, 140, -140, 200, -200]) {
+    const c = [hx + nx * (off + bend * 2), hy + ny * (off + bend * 2)], sh = [nx * off, ny * off];
+    const p = clip(a, c, 3, sh), q = clip(b, c, 7, sh);
+    let cost = Math.abs(bend) / 60;
+    for (let i = 1; i < 20; i++) {
+      const t = i / 20, x = (1 - t) ** 2 * p[0] + 2 * t * (1 - t) * c[0] + t * t * q[0], y = (1 - t) ** 2 * p[1] + 2 * t * (1 - t) * c[1] + t * t * q[1];
+      if (others.some((r) => x > r.x - 5 && x < r.x + r.w + 5 && y > r.y - 5 && y < r.y + r.h + 5)) cost += 3;
+      if (x < 4 || y < 4 || x > S.clientWidth - 4 || y > S.clientHeight - 4) cost += 4;
+    }
+    if (!best || cost < best.cost) best = { cost, d: `M${p}Q${c} ${q}`, c, q };
+  }
+  const g = Math.atan2(best.q[1] - best.c[1], best.q[0] - best.c[0]), w = (s) => `${best.q[0] - Math.cos(g + s) * 11} ${best.q[1] - Math.sin(g + s) * 11}`;
+  best.head = `M${w(.5)}L${best.q}L${w(-.5)}`;
+  return best;
+}
+
+function words(i) {
+  const s = steps[i], name = (id) => (!frames[i].after[id].w && frames[i].after[id].n) || frames[i].after[id].title || SCENE.boards[s.b].items[id].label || id;
+  $("say").children[0].textContent = s.h;
+  $("say").children[1].innerHTML = md(s.t);
+  $("flow").innerHTML = (s.flows || []).map((f, k) => `<li data-n="${k + 1}" class="t-${f.c || "go"}"><b>${esc(name(f.f))}${f.f === f.to ? "" : ` → ${esc(name(f.to))}`}${f.m ? `: ${esc(f.m)}` : ""}</b>${md(f.note || "")}</li>`).join("") || `<li class="none">Bước này không có dữ liệu di chuyển.</li>`;
+}
+
+/* ---- one step ---- */
+const DUR = 1250, GAP = 260;
+function open(i) {
+  const s = steps[i], f = frames[i];
+  const fresh = board !== s.b;
+  if (fresh) { place(s.b); for (const id in els) els[id].style.minHeight = measure.need[s.b][id] + "px"; board = s.b; }
+  fill(f.before);
+  words(i);
+  const used = new Set((s.flows || []).flatMap((x) => [x.f, x.to, ...Object.keys(x.set || {})]).concat(Object.keys(s.set || {}), s.keep || []));
+  for (const id in els) els[id].classList.toggle("dim", !!(s.flows || []).length && !used.has(id));
+  const active = new Set((s.flows || []).flatMap((x) => [x.f, x.to]));
+  document.querySelectorAll(".comps dl > div").forEach((e, k) => e.classList.toggle("on", SCENE.comps[k].on.some((id) => active.has(id))));
+  live = { i, flows: [], end: 0 };
+  let t = 200, start = 0;
+  (s.flows || []).forEach((x, k) => { if (!(x.w && k)) start = t; live.flows.push({ ...x, start, stop: start + DUR + (x.n > 1 ? 350 : 0), state: 0 }); t = Math.max(t, live.flows[k].stop + GAP); });
+  live.end = t;
+  wire();
+  clock = calm ? live.end + 1 : 0;
+  $("stage").setAttribute("aria-label", `${s.h}. ${s.t} ` + (s.flows || []).map((x, k) => `${k + 1}. ${$("flow").children[k].textContent}`).join(" "));
+  tick(performance.now(), true);
+}
+function wire() {
+  const svg = document.querySelector(".wires"), over = $("over"), state = frames[live.i].after;
+  svg.innerHTML = over.innerHTML = "";
+  const groups = {};
+  live.flows.forEach((x) => { (groups[[x.f, x.to].sort().join("|")] ||= []).push(x); });
+  live.flows.forEach((x, k) => {
+    const g = groups[[x.f, x.to].sort().join("|")], j = g.indexOf(x), off = (j - (g.length - 1) / 2) * 25 * (x.f < x.to ? 1 : -1);
+    const r = route(x.f, x.to, off, state), e = document.createElementNS("http://www.w3.org/2000/svg", "g");
+    e.innerHTML = `<path d="${r.d}"/><path class="head" d="${r.head || ""}"/>`;
+    e.setAttribute("class", `t-${x.c || "go"}${x.x ? " cut" : ""}`);
+    svg.append(e);
+    x.g = e; x.path = e.firstChild; x.len = x.path.getTotalLength(); x.state = 0;
+    const m = x.path.getPointAtLength(x.len * (r.self ? .9 : g.length > 1 && !x.x ? .36 + .28 * (j / (g.length - 1)) : .5));
+    x.num = Object.assign(document.createElement("div"), { className: `num t-${x.c || "go"}`, textContent: k + 1 });
+    x.num.style.transform = `translate(${m.x - 11}px, ${m.y - 11}px)`;
+    x.num.style.visibility = "hidden";
+    over.append(x.num);
+    x.pk = [...Array(Math.min(9, x.n || 1))].map((_, q) => { const p = document.createElement("span"); p.className = `pk t-${x.c || "go"}${q || !x.m ? " dot" : ""}`; if (!q && x.m) p.textContent = x.m; p.style.visibility = "hidden"; over.append(p); return p; });
+  });
+}
+const ease = (t) => t < .5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2;
+function move() {
+  const s = $("stage"), W = s.clientWidth;
+  let changed = false;
+  live.flows.forEach((x, k) => {
+    const li = $("flow").children[k];
+    if (clock >= x.start && !x.state) { x.state = 1; x.g.classList.add("run"); }
+    const running = clock >= x.start && clock < x.stop;
+    li.className = `t-${x.c || "go"} ${running ? "on" : clock >= x.stop ? "done" : ""}`;
+    x.pk.forEach((p, q) => {
+      const t = (clock - x.start - q * 90) / DUR, stopAt = x.x ? .55 : 1;
+      const on = x.x ? t > 0 && clock < live.end - GAP + 400 && !(clock >= live.end) : t > 0 && t < 1;
+      p.style.visibility = on || (x.x && t > 0 && !q) ? "visible" : "hidden";
+      if (p.style.visibility === "hidden") return;
+      const e = Math.min(ease(Math.min(1, t)), stopAt), pt = x.path.getPointAtLength(x.len * e);
+      if (x.x && e >= stopAt && !q) { p.classList.add("x"); p.classList.remove("dot"); if (!p.dataset.x) { p.dataset.x = 1; p.textContent = `✕ ${x.m || ""}`; } }
+      const w = p.offsetWidth, h = p.offsetHeight;
+      p.style.transform = `translate(${Math.max(4, Math.min(W - w - 4, pt.x - w / 2))}px, ${pt.y - h / 2}px)`;
+    });
+    if (clock >= x.stop && x.state < 2) {
+      x.state = 2; changed = true;
+      if (!x.x) x.num.style.visibility = "visible";
+      if (!x.x && clock < x.stop + 200) { const e = els[x.to]; e.classList.remove("hit"); void e.offsetWidth; e.classList.add("hit"); }
+    }
+  });
+  if (changed) { let st = frames[live.i].before; live.flows.forEach((x) => { if (x.state === 2) st = patch(st, x.set); }); fill(st); }
+}
+function wait() {
+  const s = steps[at], n = (s.h + s.t).length * 42 + (s.flows || []).reduce((a, f) => a + (f.note || "").length * 18, 0);
+  return Math.max(live.end + 900, 1300 + n);
+}
+function tick(now, once) {
+  cancelAnimationFrame(handle);
+  const dt = Math.min(60, now - last);
+  last = now;
+  if (!frozen && !once) clock += dt * speed();
+  move();
+  if (playing && clock >= wait()) { if (at < steps.length - 1) return show(at + 1); playing = false; button(); }
+  if (!frozen && (playing || clock < live.end + 500)) handle = requestAnimationFrame((t) => tick(t));
+}
+const GO = { play: ["Phát", "M7 4v16l13-8z"], pause: ["Tạm dừng", "M6 4h4v16H6zM14 4h4v16h-4z"] };
+function button() { const [l, d] = GO[playing ? "pause" : "play"]; $("go").innerHTML = `<svg viewBox="0 0 24 24"><path d="${d}"/></svg>`; $("go").setAttribute("aria-label", l); $("say").setAttribute("aria-live", playing ? "off" : "polite"); }
+function show(i) {
+  at = Math.max(0, Math.min(steps.length - 1, i));
+  frozen = false;
+  open(at);
+  const s = steps[at];
+  [...$("parts").children].forEach((b, k) => { if (k === s.p) { b.setAttribute("aria-current", "step"); const n = $("parts"); if (b.offsetLeft < n.scrollLeft || b.offsetLeft + b.offsetWidth > n.scrollLeft + n.clientWidth) n.scrollLeft = b.offsetLeft - 20; } else b.removeAttribute("aria-current"); });
+  $("seek").value = at;
+  $("seek").setAttribute("aria-valuetext", `Bước ${at + 1}: ${s.h}`);
+  $("count").textContent = `${at + 1}/${steps.length}`;
+  button();
+  last = performance.now();
+  handle = requestAnimationFrame((t) => tick(t));
+}
+const step = (d) => { playing = false; show(at + d); };
+function toggle() {
+  if (playing) { playing = false; frozen = true; return button(); }
+  playing = true;
+  if (at === steps.length - 1 && clock >= live.end) return show(0);
+  frozen = false; button(); last = performance.now(); tick(last);
+}
+
+$("parts").innerHTML = PARTS.map(([p, c]) => `<button style="--pc:var(--${c})">${p}</button>`).join("");
+[...$("parts").children].forEach((b, k) => { b.onclick = () => { playing = false; show(steps.findIndex((s) => s.p === k)); }; });
+document.querySelector(".comps dl").innerHTML = SCENE.comps.map((c) => `<div class="k-${ICON[c.k][0]}">${icon(c.k)}<dt>${esc(c.n)}</dt><dd>${md(c.role)}</dd><dd>${md(c.miss)}</dd></div>`).join("");
+$("seek").max = steps.length - 1;
+$("go").onclick = toggle;
+$("first").onclick = () => { playing = false; show(0); };
+$("prev").onclick = () => step(-1);
+$("next").onclick = () => step(1);
+$("redo").onclick = () => step(0);
+$("seek").oninput = () => { playing = false; show(Number($("seek").value)); };
+document.addEventListener("keydown", (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey || e.target.matches("select, input") || !(standalone || e.target.closest("#player"))) return;
+  if (e.key === "ArrowRight") step(1);
+  else if (e.key === "ArrowLeft") step(-1);
+  else if (e.key === " " && !e.target.matches("button, a, summary")) { e.preventDefault(); toggle(); }
+});
+playing = standalone && !calm;
+measure();
+show(0);
+let wide = $("stage").clientWidth;
+const again = () => { measure(); const c = clock; show(at); if (c > live.end) clock = live.end + 1; };
+const sized = new ResizeObserver(() => { if ($("stage").clientWidth !== wide) { wide = $("stage").clientWidth; again(); } });
+sized.observe($("stage"));
+document.fonts?.ready.then(again);
+window.player = { show(i) { playing = false; show(i); }, finish() { clock = live.end + 1; tick(performance.now(), true); }, get steps() { return steps; } };
+}
+</script>
+</body>
+</html>

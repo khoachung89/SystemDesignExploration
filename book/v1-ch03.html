@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Khung trả lời phỏng vấn · Sổ tay thiết kế hệ thống</title>
+<meta name="claude:search" content="A chapter of a Vietnamese system design study book: Khung trả lời phỏng vấn.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;600;700;800&display=swap">
+<link rel="stylesheet" href="assets/book.css">
+</head>
+<body>
+<header class="bar"><div class="wrap"><a class="home" href="index.html">Sổ tay thiết kế hệ thống</a><a class="go" href="v1-ch02.html" aria-label="Chương trước">‹ Trước</a><a href="v1-ch04.html" aria-label="Chương sau">Sau ›</a></div></header>
+<div class="wrap lead"><small>Tập 1 · Chương 3</small><h1>Khung trả lời phỏng vấn</h1><p>Người phỏng vấn không chấm bản vẽ cuối, họ chấm <b>cách bạn đi tới đó</b>: hỏi đúng, chốt phạm vi, nói rõ cái giá của từng lựa chọn.</p></div>
+
+<section class="wrap sec"><h2>Bốn chặng trong một buổi 45 phút</h2><table class="stack"><thead><tr><th>Chặng</th><th>Làm gì</th><th>Dừng khi</th><th>Thời gian gợi ý</th></tr></thead><tbody><tr><td>Hỏi cho rõ</td><td data-l="Làm gì">Ai dùng, tính năng nào bắt buộc, bao nhiêu người, đọc hay ghi nhiều hơn. Viết giả định ra bảng</td><td data-l="Dừng khi">Hai bên đồng ý 3 tới 5 yêu cầu và một con số quy mô</td><td data-l="Thời gian gợi ý">khoảng 5 tới 10 phút</td></tr><tr><td>Phác toàn cảnh</td><td data-l="Làm gì">Vẽ client, API, dữ liệu; đi thử một lượt ghi và một lượt đọc; tính nhanh QPS và dung lượng</td><td data-l="Dừng khi">Người phỏng vấn gật đầu với hướng đi chung</td><td data-l="Thời gian gợi ý">khoảng 10 tới 15 phút</td></tr><tr><td>Đào sâu</td><td data-l="Làm gì">Chọn 1 hoặc 2 chỗ khó nhất và làm kỹ: dữ liệu, tranh chấp, lúc hỏng</td><td data-l="Dừng khi">Nói được vì sao chọn cách này và cách kia thua ở đâu</td><td data-l="Thời gian gợi ý">khoảng 15 tới 20 phút</td></tr><tr><td>Gói lại</td><td data-l="Làm gì">Điểm nghẽn còn lại, theo dõi cái gì, tải gấp 10 thì sửa gì trước</td><td data-l="Dừng khi">Hết giờ</td><td data-l="Thời gian gợi ý">khoảng 3 tới 5 phút</td></tr></tbody></table></section>
+<section class="wrap sec"><h2>Hỏi gì ở chặng đầu</h2><table class="stack"><thead><tr><th>Câu hỏi</th><th>Câu trả lời đổi thiết kế ra sao</th></tr></thead><tbody><tr><td>Bao nhiêu người dùng mỗi ngày, lúc cao điểm gấp mấy lần?</td><td data-l="Câu trả lời đổi thiết kế ra sao">Quyết định có cần chia dữ liệu hay một máy là đủ: <a href="v1-ch02.html">Ước lượng nhanh</a></td></tr><tr><td>Đọc nhiều hay ghi nhiều?</td><td data-l="Câu trả lời đổi thiết kế ra sao">Đọc nhiều thì cache và dựng sẵn: <a href="v1-ch08.html">Rút gọn URL</a>, <a href="v1-ch11.html">Bảng tin</a>. Ghi nhiều thì log nối đuôi: <a href="v2-ch04.html">Hàng đợi tin nhắn phân tán</a></td></tr><tr><td>Dữ liệu được phép cũ bao lâu?</td><td data-l="Câu trả lời đổi thiết kế ra sao">Vài giây thì cache thoải mái; không được cũ thì phải đọc từ nguồn chính</td></tr><tr><td>Làm hai lần có sao không?</td><td data-l="Câu trả lời đổi thiết kế ra sao">Lượt xem lệch vài đơn vị thì không sao; tiền thì phải có mã chống trùng: <a href="v2-ch11.html">Hệ thống thanh toán</a></td></tr><tr><td>Cần đúng thứ tự không, trong phạm vi nào?</td><td data-l="Câu trả lời đổi thiết kế ra sao">Thường chỉ cần theo từng người hoặc từng cuộc chat, nhờ vậy mới chia máy được: <a href="v1-ch12.html">Hệ thống chat</a></td></tr><tr><td>Người dùng cần thấy ngay hay đợi được?</td><td data-l="Câu trả lời đổi thiết kế ra sao">Thấy ngay thì giữ kết nối mở: <a href="v2-ch02.html">Bạn bè ở gần</a>. Đợi được thì cho vào hàng đợi: <a href="v1-ch10.html">Hệ thống thông báo</a></td></tr></tbody></table></section>
+<section class="wrap sec"><h2>Khung nói cho mỗi quyết định</h2><div class="runs"><div><ol><li><b>Vấn đề</b>: chỗ này sẽ gãy khi nào, vì sao.</li><li><b>Hai cách</b>: cách đơn giản nhất và cách định chọn.</li><li><b>Cái giá</b>: cách định chọn làm phức tạp thêm điều gì.</li><li><b>Lý do</b>: yêu cầu nào đã chốt ở chặng đầu khiến cái giá đó đáng trả.</li><li><b>Lúc hỏng</b>: phần này chết thì người dùng thấy gì.</li></ol></div></div></section>
+<section class="wrap sec"><h2>Nên và không nên</h2><table class="stack"><thead><tr><th>Nên</th><th>Không nên</th></tr></thead><tbody><tr><td>Bắt đầu từ bản đơn giản chạy được rồi mới mở rộng</td><td data-l="Không nên">Vẽ Kafka, Redis, Kubernetes ngay phút đầu</td></tr><tr><td>Nói to suy nghĩ, kể cả lúc phân vân</td><td data-l="Không nên">Im lặng vẽ mười phút</td></tr><tr><td>Dùng số làm tròn: 100 nghìn giây mỗi ngày</td><td data-l="Không nên">Tính chính xác tới hàng đơn vị</td></tr><tr><td>Nhận góp ý như cộng sự rồi điều chỉnh</td><td data-l="Không nên">Bảo vệ thiết kế tới cùng</td></tr><tr><td>Tự chỉ ra điểm yếu còn lại</td><td data-l="Không nên">Nói thiết kế đã hoàn hảo</td></tr></tbody></table></section>
+<div class="wrap"><button class="mark" id="mark" aria-pressed="false">Đánh dấu đã nắm</button>
+<nav class="pager" aria-label="Chương khác"><a href="v1-ch02.html"><small>Tập 1 · Chương 2</small>Ước lượng nhanh</a><a href="v1-ch04.html"><small>Tập 1 · Chương 4</small>Giới hạn tốc độ</a></nav></div>
+<script>
+{
+const b = document.getElementById("mark"), key = "sdbook-done";
+let done = [];
+try { done = JSON.parse(localStorage.getItem(key)) || []; } catch {}
+const draw = () => { const on = done.includes("v1-ch03"); b.setAttribute("aria-pressed", on); b.textContent = on ? "Đã nắm chương này" : "Đánh dấu đã nắm"; };
+b.onclick = () => { done = done.includes("v1-ch03") ? done.filter((x) => x !== "v1-ch03") : [...done, "v1-ch03"]; try { localStorage.setItem(key, JSON.stringify(done)); } catch {} draw(); };
+draw();
+}
+</script>
+</body>
+</html>

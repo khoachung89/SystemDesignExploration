@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tra theo triệu chứng · Sổ tay thiết kế hệ thống</title>
+<meta name="claude:search" content="A chapter of a Vietnamese system design study book: Tra theo triệu chứng.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;600;700;800&display=swap">
+<link rel="stylesheet" href="assets/book.css">
+</head>
+<body>
+<header class="bar"><div class="wrap"><a class="home" href="index.html">Sổ tay thiết kế hệ thống</a><a class="go" href="v1-ch15.html" aria-label="Chương trước">‹ Trước</a><a href="v2-ch01.html" aria-label="Chương sau">Sau ›</a></div></header>
+<div class="wrap lead"><small>Tập 1 · Chương 16</small><h1>Tra theo triệu chứng</h1><p>Bài lạ hiếm khi lạ hoàn toàn. Tìm <b>triệu chứng</b> gần nhất, đọc cái giá, rồi mở lại chương đã gặp nó.</p></div>
+
+<section class="wrap sec"><h2>Triệu chứng, thuốc, và cái giá</h2><table class="stack"><thead><tr><th>Gặp chuyện này</th><th>Nghĩ tới</th><th>Cái giá</th><th>Xem lại</th></tr></thead><tbody><tr><td>Database bận vì cùng một câu đọc lặp lại</td><td data-l="Nghĩ tới">Cache, bản sao để đọc</td><td data-l="Cái giá">Dữ liệu có thể cũ, phải lo xóa cache</td><td data-l="Xem lại"><a href="v1-ch01.html">Từ 0 tới hàng triệu người dùng</a>, <a href="v1-ch08.html">Rút gọn URL</a></td></tr><tr><td>Người dùng phải chờ một việc chậm</td><td data-l="Nghĩ tới">Hàng đợi và worker</td><td data-l="Cái giá">Kết quả tới sau, việc có thể chạy lại</td><td data-l="Xem lại"><a href="v1-ch10.html">Hệ thống thông báo</a>, <a href="v1-ch14.html">Chia sẻ video</a></td></tr><tr><td>Dữ liệu không vừa một máy</td><td data-l="Nghĩ tới">Chia shard, băm nhất quán</td><td data-l="Cái giá">Câu hỏi chạm nhiều shard trở nên đắt</td><td data-l="Xem lại"><a href="v1-ch05.html">Băm nhất quán</a>, <a href="v1-ch06.html">Kho key-value phân tán</a></td></tr><tr><td>Hai người tranh một thứ cuối cùng</td><td data-l="Nghĩ tới">Thao tác nguyên tử, khóa, kiểm tra phiên bản</td><td data-l="Cái giá">Chậm đi khi đông người tranh</td><td data-l="Xem lại"><a href="v2-ch07.html">Đặt phòng khách sạn</a>, <a href="v1-ch04.html">Giới hạn tốc độ</a></td></tr><tr><td>Hết giờ chờ, không biết việc đã xong chưa</td><td data-l="Nghĩ tới">Mã chống trùng rồi hỏi lại hoặc gửi lại</td><td data-l="Cái giá">Phải lưu mã và kết quả cũ</td><td data-l="Xem lại"><a href="v2-ch11.html">Hệ thống thanh toán</a>, <a href="v2-ch07.html">Đặt phòng khách sạn</a></td></tr><tr><td>Một việc phải đổi dữ liệu ở hai nơi</td><td data-l="Nghĩ tới">Outbox trong một giao dịch, hoặc saga có bước hoàn lại</td><td data-l="Cái giá">Có lúc dở dang, phải có vòng quét nền</td><td data-l="Xem lại"><a href="v2-ch12.html">Ví điện tử</a>, <a href="v2-ch01.html">Tìm địa điểm gần</a></td></tr><tr><td>Cần biết ngay khi có thay đổi</td><td data-l="Nghĩ tới">WebSocket, SSE, long poll cùng pub/sub</td><td data-l="Cái giá">Hàng triệu kết nối mở, phải bù tin lúc mất mạng</td><td data-l="Xem lại"><a href="v1-ch12.html">Hệ thống chat</a>, <a href="v1-ch15.html">Lưu trữ và đồng bộ file</a></td></tr><tr><td>Tìm thứ gần tôi</td><td data-l="Nghĩ tới">Geohash hoặc quadtree</td><td data-l="Cái giá">Phải xét cả ô bên cạnh</td><td data-l="Xem lại"><a href="v2-ch01.html">Tìm địa điểm gần</a></td></tr><tr><td>Đếm trên một luồng sự kiện tới lộn xộn</td><td data-l="Nghĩ tới">Cửa sổ theo giờ sự kiện, watermark</td><td data-l="Cái giá">Kết quả chậm một chút, tin quá muộn bị loại</td><td data-l="Xem lại"><a href="v2-ch06.html">Tổng hợp lượt click quảng cáo</a></td></tr><tr><td>Một người có hàng triệu người theo dõi</td><td data-l="Nghĩ tới">Lai: đẩy cho số đông, kéo cho tài khoản lớn</td><td data-l="Cái giá">Hai đường đọc phải trộn lại</td><td data-l="Xem lại"><a href="v1-ch11.html">Bảng tin</a></td></tr><tr><td>File lớn, mạng yếu, hay trùng nhau</td><td data-l="Nghĩ tới">Cắt mảnh, băm nội dung, chỉ gửi mảnh thiếu</td><td data-l="Cái giá">Phải đếm tham chiếu và dọn rác</td><td data-l="Xem lại"><a href="v1-ch15.html">Lưu trữ và đồng bộ file</a>, <a href="v2-ch09.html">Lưu trữ đối tượng</a></td></tr><tr><td>Phải chứng minh con số là đúng</td><td data-l="Nghĩ tới">Sổ cái kép, nhật ký sự kiện, đối soát</td><td data-l="Cái giá">Lưu nhiều hơn, đọc phải qua bảng chiếu</td><td data-l="Xem lại"><a href="v2-ch11.html">Hệ thống thanh toán</a>, <a href="v2-ch12.html">Ví điện tử</a></td></tr></tbody></table></section>
+<section class="wrap sec"><h2>Thứ tự nên làm khi hệ thống lớn dần</h2><div class="runs"><div><ol><li>Một máy chạy hết. Đo trước khi sửa.</li><li>Tách database ra máy riêng.</li><li>Nhiều web server không giữ trạng thái, đứng sau load balancer.</li><li>Cache và CDN cho thứ được đọc nhiều.</li><li>Bản sao để đọc và để thay thế khi hỏng.</li><li>Hàng đợi cho việc chậm.</li><li>Chia shard, chỉ khi các bước trên không còn đủ.</li></ol></div></div></section>
+<section class="wrap sec"><h2>Trước khi nói “xong thiết kế”</h2><ul class="plain"><li>Mỗi thành phần chết thì người dùng thấy gì?</li><li>Mỗi lời gọi qua mạng có hạn chờ và cách thử lại chưa?</li><li>Việc nào chạy hai lần sẽ gây hại?</li><li>Khóa nào có thể bị dồn tải (một người nổi tiếng, một sản phẩm giảm giá)?</li><li>Dữ liệu nào là nguồn sự thật, dữ liệu nào dựng lại được?</li><li>Làm sao biết hệ thống đang sai trước khi người dùng báo?</li></ul></section>
+<div class="wrap"><button class="mark" id="mark" aria-pressed="false">Đánh dấu đã nắm</button>
+<nav class="pager" aria-label="Chương khác"><a href="v1-ch15.html"><small>Tập 1 · Chương 15</small>Lưu trữ và đồng bộ file</a><a href="v2-ch01.html"><small>Tập 2 · Chương 1</small>Tìm địa điểm gần</a></nav></div>
+<script>
+{
+const b = document.getElementById("mark"), key = "sdbook-done";
+let done = [];
+try { done = JSON.parse(localStorage.getItem(key)) || []; } catch {}
+const draw = () => { const on = done.includes("v1-ch16"); b.setAttribute("aria-pressed", on); b.textContent = on ? "Đã nắm chương này" : "Đánh dấu đã nắm"; };
+b.onclick = () => { done = done.includes("v1-ch16") ? done.filter((x) => x !== "v1-ch16") : [...done, "v1-ch16"]; try { localStorage.setItem(key, JSON.stringify(done)); } catch {} draw(); };
+draw();
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,665 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Metrics monitoring: hoạt hình</title>
+<meta name="claude:search" content="Step-by-step animation in Vietnamese of a metrics monitoring and alerting system: pull collectors, a queue in front of the time series store, delta-of-delta compression, WAL, blocks and rollups. Shows how alert rules wait before firing and what happens when the store dies.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;600;700;800&display=swap">
+<style>
+/* Shared by the animation pages and the book: tokens first, then the player. */
+:root { color-scheme: light dark; --bg: light-dark(#ffffff, #0e1116); --ink: light-dark(#0c0f14, #eef1f6); --soft: light-dark(#4d5562, #a7afbd); --line: light-dark(#c9ced6, #3a424f); --pane: light-dark(#f1f3f6, #181d25); --go: light-dark(#0a5cff, #6ea2ff); --ok: light-dark(#00794a, #3ecf8e); --bad: light-dark(#d81e17, #ff7a72); --warn: light-dark(#9a5b00, #ffb938); --alt: light-dark(#7430d9, #bd93ff); --c: var(--go); }
+:root[data-theme=light] { color-scheme: light; }
+:root[data-theme=dark] { color-scheme: dark; }
+* { box-sizing: border-box; min-width: 0; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.55 "Be Vietnam Pro", system-ui, "Segoe UI", sans-serif; overflow-x: clip; }
+button, select, input { font: inherit; color: inherit; }
+button { cursor: pointer; }
+a { color: var(--go); }
+:focus-visible { outline: 3px solid var(--go); outline-offset: 2px; }
+code { font: .9em ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace; background: var(--pane); padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
+.wrap { max-width: 1240px; margin: 0 auto; padding: 0 clamp(16px, 3vw, 32px); }
+.t-go { --c: var(--go); } .t-ok { --c: var(--ok); } .t-bad { --c: var(--bad); } .t-warn { --c: var(--warn); } .t-alt { --c: var(--alt); } .t-off { --c: var(--line); } .t-ink { --c: var(--ink); }
+
+.top { padding-block: 14px 8px; }
+.top a { display: inline-block; padding: 8px 0; margin-right: 20px; font-size: 15px; }
+.top h1 { font-size: clamp(26px, 4vw, 42px); line-height: 1.1; font-weight: 800; margin: 2px 0 0; letter-spacing: -.02em; text-wrap: balance; }
+
+#parts { display: flex; overflow-x: auto; border-bottom: 1px solid var(--line); }
+#parts button { flex: 1 0 auto; min-height: 44px; padding: 6px 12px; background: none; border: 0; border-bottom: 4px solid transparent; color: var(--soft); white-space: nowrap; }
+#parts button[aria-current] { color: var(--ink); font-weight: 600; border-color: var(--pc, var(--go)); }
+#parts button:focus-visible { outline-offset: -4px; }
+#say { padding: 16px 0 10px; }
+#say h2 { font-size: clamp(19px, 2.2vw, 24px); line-height: 1.25; font-weight: 700; margin: 0 0 4px; text-wrap: balance; }
+#say p { margin: 0; max-width: 84ch; }
+
+.show { display: grid; grid-template-columns: minmax(0, 1fr) 290px; gap: 20px; align-items: stretch; }
+#stage { position: relative; background: var(--pane); border-radius: 14px; padding: 26px 22px; }
+#grid { display: grid; gap: 34px 58px; align-items: center; align-content: center; height: 100%; position: relative; z-index: 1; }
+#stage svg.wires { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.wires path { fill: none; stroke: var(--line); stroke-width: 1.5; stroke-dasharray: 4 5; }
+.wires .run path { stroke: var(--c); stroke-width: 3; stroke-dasharray: none; }
+.wires .run.cut path:first-child { stroke-dasharray: 7 6; }
+.wires path.head { display: none; }
+.wires .run path.head { display: block; stroke-linejoin: round; stroke-linecap: round; }
+#over { position: absolute; inset: 0; pointer-events: none; z-index: 2; overflow: clip; border-radius: 14px; }
+.pk { position: absolute; left: 0; top: 0; display: block; background: var(--c); color: var(--bg); font-size: 13px; line-height: 1.25; font-weight: 600; padding: 4px 9px; border-radius: 99px; white-space: nowrap; box-shadow: 0 2px 8px rgb(0 0 0 / .25); }
+.pk.dot { width: 13px; height: 13px; padding: 0; }
+.pk.x { background: var(--bad); }
+.num { position: absolute; left: 0; top: 0; width: 22px; height: 22px; border-radius: 50%; background: var(--bg); border: 2px solid var(--c); color: var(--c); font-size: 13px; font-weight: 700; display: grid; place-items: center; line-height: 1; }
+
+.it { transition: opacity .3s; }
+.it.gone { opacity: 0 !important; visibility: hidden; }
+.it.dim { opacity: .42; }
+.it.dim:has(> .note), .it.dim.note { opacity: 1; }
+.it.hit > * { animation: hit .45s; }
+@keyframes hit { 40% { transform: scale(1.05); box-shadow: 0 0 0 5px color-mix(in srgb, var(--c) 35%, transparent); } }
+.node { background: var(--bg); border: 2px solid var(--ink); border-radius: 10px; padding: 9px 10px; text-align: center; transition: border-color .3s, background .3s; margin: 0 auto; max-width: 190px; min-height: inherit; }
+.node svg { width: 28px; height: 28px; display: block; margin: 0 auto 3px; fill: none; stroke: var(--k); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.node b { display: block; font-size: 14px; line-height: 1.25; font-weight: 700; overflow-wrap: break-word; }
+.node small { display: block; font-size: 13px; line-height: 1.3; color: var(--soft); overflow-wrap: break-word; }
+.node .v { display: inline-block; margin-top: 5px; font-size: 13px; line-height: 1.3; font-weight: 600; color: var(--c); font-variant-numeric: tabular-nums; }
+.node .load { height: 6px; border-radius: 3px; background: var(--pane); margin-top: 6px; overflow: hidden; }
+.node .load i { display: block; height: 100%; background: var(--c); transition: width .5s, background .3s; }
+.node.s-hot { border-color: var(--bad); --c: var(--bad); background: color-mix(in srgb, var(--bad) 9%, var(--bg)); }
+.node.s-good { border-color: var(--ok); --c: var(--ok); }
+.node.s-warn { border-color: var(--warn); --c: var(--warn); }
+.node.s-down { border-style: dashed; border-color: var(--bad); --c: var(--bad); background: repeating-linear-gradient(45deg, var(--bg) 0 8px, color-mix(in srgb, var(--bad) 14%, var(--bg)) 8px 16px); }
+.node.s-off { border-style: dashed; border-color: var(--line); color: var(--soft); }
+.k-ink { --k: var(--ink); } .k-run { --k: var(--go); } .k-data { --k: var(--alt); } .k-queue { --k: var(--warn); } .k-out { --k: var(--ok); }
+
+.box { background: var(--bg); border: 1.5px solid var(--line); border-radius: 10px; padding: 10px 12px; font-size: 13.5px; line-height: 1.4; min-height: inherit; }
+.box h4 { margin: 0 0 7px; font-size: 14px; line-height: 1.25; font-weight: 700; }
+.box table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+.box th { text-align: left; font-weight: 600; color: var(--soft); padding: 2px 8px 4px 0; font-size: 13px; }
+.box td { padding: 4px 8px 4px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; transition: background .3s; }
+.box tr[class] td { background: color-mix(in srgb, var(--c) 15%, transparent); font-weight: 600; }
+.box tr.t-off td { background: none; color: var(--soft); text-decoration: line-through; font-weight: 400; }
+.box .bar { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 1px 8px; margin-top: 6px; }
+.box .bar em { font-style: normal; font-weight: 700; color: var(--c); font-variant-numeric: tabular-nums; }
+.box .bar i { grid-column: 1 / -1; height: 9px; border-radius: 5px; background: var(--pane); overflow: hidden; }
+.box .bar i::before { content: ""; display: block; height: 100%; width: var(--w); background: var(--c); border-radius: 5px; transition: width .6s; }
+.box .cells { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 5px; }
+.box .cells > span { flex-basis: 100%; color: var(--soft); font-size: 13px; }
+.box .cells b { min-width: 28px; min-height: 28px; padding: 3px 7px; border-radius: 6px; border: 1.5px solid var(--c); background: color-mix(in srgb, var(--c) 16%, var(--bg)); font-weight: 600; font-size: 13px; display: grid; place-items: center; text-align: center; font-variant-numeric: tabular-nums; transition: background .3s, border-color .3s; }
+.box .cells b.t-off { background: none; border-style: dashed; color: var(--soft); }
+.box pre { margin: 0; white-space: pre-wrap; font: 13px/1.5 ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace; overflow-wrap: anywhere; }
+.box svg { display: block; width: 100%; height: auto; margin: 0 auto; overflow: visible; }
+.box svg.ring { max-width: 300px; } .box svg.map { max-width: 330px; } .box svg.tree { max-height: 330px; }
+.box svg text { fill: var(--ink); text-anchor: middle; dominant-baseline: central; font-weight: 600; }
+.box svg circle, .box svg rect { transition: cx .6s, cy .6s, r .4s, fill .3s, stroke .3s; }
+.note { background: var(--c); color: var(--bg); border-radius: 10px; padding: 14px 16px; font-weight: 600; font-size: 15px; line-height: 1.4; min-height: inherit; display: grid; align-content: center; }
+.note code { background: none; color: inherit; padding: 0; }
+.time { position: relative; margin-top: 4px; }
+.time .lane { position: relative; height: 34px; border-top: 1px solid var(--line); }
+.time .lane > small { position: absolute; left: 0; top: 1px; font-size: 13px; color: var(--soft); }
+.time .lane.named { height: 52px; } .time .lane.named .sp, .time .lane.named .mk { top: 22px; }
+.time .sp { position: absolute; top: 4px; height: 26px; border-radius: 6px; background: color-mix(in srgb, var(--c) 20%, var(--bg)); border: 1.5px solid var(--c); font-size: 13px; line-height: 22px; font-weight: 600; text-align: center; white-space: nowrap; overflow: hidden; transition: left .5s, width .5s; }
+.time .mk { position: absolute; top: 7px; width: 20px; height: 20px; margin-left: -10px; border-radius: 50%; background: var(--c); color: var(--bg); font-size: 12px; line-height: 20px; text-align: center; font-weight: 700; transition: left .5s; z-index: 1; }
+.time .ax { display: flex; justify-content: space-between; border-top: 1.5px solid var(--ink); font-size: 13px; color: var(--soft); padding-top: 2px; font-variant-numeric: tabular-nums; }
+
+#flow { list-style: none; margin: 0; padding: 0; font-size: 14.5px; line-height: 1.42; }
+#flow li { position: relative; padding: 7px 8px 7px 36px; border-radius: 8px; color: var(--soft); transition: background .3s; }
+#flow li::before { content: attr(data-n); position: absolute; left: 6px; top: 7px; width: 22px; height: 22px; border-radius: 50%; border: 2px solid var(--line); font-size: 13px; font-weight: 700; display: grid; place-items: center; line-height: 1; box-sizing: border-box; }
+#flow li > b:first-child { display: block; font-weight: 600; }
+#flow li.done, #flow li.on { color: var(--ink); }
+#flow li.done::before, #flow li.on::before { border-color: var(--c); color: var(--c); }
+#flow li.on { background: color-mix(in srgb, var(--c) 13%, transparent); }
+#flow li.on::before { background: var(--c); color: var(--bg); }
+#flow .none { padding-left: 8px; } #flow .none::before { display: none; }
+
+#play { position: sticky; bottom: 0; z-index: 4; background: var(--bg); border-top: 1px solid var(--line); margin-top: 14px; }
+#play .wrap { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 4px 16px; align-items: center; padding-block: 8px; }
+.keys { display: flex; gap: 6px; }
+#play button, #play select { min-height: 44px; min-width: 44px; border: 1px solid var(--line); border-radius: 9px; background: var(--pane); padding: 0 10px; }
+#play svg { width: 20px; height: 20px; fill: currentColor; display: block; margin: auto; }
+#play #go { background: var(--ink); border-color: var(--ink); color: var(--bg); min-width: 62px; }
+#seek { width: 100%; height: 32px; accent-color: var(--go); margin: 0; }
+#count { font-size: 14px; color: var(--soft); font-variant-numeric: tabular-nums; white-space: nowrap; margin-right: 10px; }
+
+.comps { padding-block: 30px 48px; }
+.comps h2 { font-size: 24px; line-height: 1.2; font-weight: 800; margin: 0 0 4px; }
+.comps > p { margin: 0 0 14px; color: var(--soft); }
+.comps dl { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); gap: 0 32px; margin: 0; }
+.comps dl > div { display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 0 12px; padding: 13px 0; border-top: 1px solid var(--line); align-content: start; }
+.comps svg { width: 32px; height: 32px; grid-row: span 3; fill: none; stroke: var(--k); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.comps dt { font-weight: 700; } .comps dd { margin: 0; font-size: 15px; }
+.comps dd + dd { color: var(--soft); }
+.comps .on dt { color: var(--go); } .comps .on { border-top: 2px solid var(--go); padding-top: 12px; }
+
+@media (max-width: 900px) {
+  .show { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  #stage { padding: 34px 12px 18px; margin-inline: calc(-1 * clamp(0px, 3vw, 8px)); }
+  #parts button { padding: 6px 10px; font-size: 15px; }
+}
+@media (max-width: 640px) {
+  .node { padding: 7px 5px; } .node b { font-size: 13px; } .node svg { width: 24px; height: 24px; }
+  #play .wrap { grid-template-columns: minmax(0, 1fr) auto; }
+  #seek { grid-column: 1; grid-row: 1; } #count { grid-column: 2; grid-row: 1; margin: 0; }
+  #play .right { display: contents; }
+}
+@media (prefers-reduced-motion: reduce) { *, *::before { transition: none !important; animation: none !important; } }
+</style>
+</head>
+<body class="solo">
+<header class="wrap top"><a href="../v2-ch05.html">← Chương trong sách</a><a href="../index.html">Mục lục</a><h1>Giám sát số liệu và cảnh báo</h1></header>
+<section id="player" aria-label="Hoạt hình từng bước">
+<div class="wrap">
+<nav id="parts" aria-label="Các phần"></nav>
+<div id="say" aria-live="polite"><h2></h2><p></p></div>
+<div class="show">
+  <div id="stage" role="img"><svg class="wires" aria-hidden="true"></svg><div id="grid"></div><div id="over" aria-hidden="true"></div></div>
+  <ol id="flow" aria-label="Luồng dữ liệu của bước này"></ol>
+</div>
+</div>
+<div id="play"><div class="wrap">
+  <div class="keys">
+    <button id="first" aria-label="Về đầu"><svg viewBox="0 0 24 24"><path d="M5 5h3v14H5zM20 5v14L9 12z"/></svg></button>
+    <button id="prev" aria-label="Bước trước"><svg viewBox="0 0 24 24"><path d="M17 5v14L6 12z"/></svg></button>
+    <button id="go" aria-label="Phát"></button>
+    <button id="next" aria-label="Bước sau"><svg viewBox="0 0 24 24"><path d="M7 5v14l11-7z"/></svg></button>
+    <button id="redo" aria-label="Chạy lại bước này"><svg viewBox="0 0 24 24"><path d="M12 5V1L6 6l6 5V7a5 5 0 1 1-5 5H5a7 7 0 1 0 7-7z"/></svg></button>
+  </div>
+  <input id="seek" type="range" min="0" value="0" aria-label="Kéo tới bước">
+  <div class="right"><span id="count"></span>
+  <select id="speed" aria-label="Tốc độ"><option value="0.6">0.6×</option><option value="1" selected>1×</option><option value="1.5">1.5×</option><option value="2.5">2.5×</option></select></div>
+</div></div>
+<div class="wrap comps"><h2>Ai làm việc gì</h2><p>Thành phần đang tham gia bước trên màn hình được tô màu.</p><dl></dl></div>
+</section>
+<script>
+const SCENE = (() => {
+  const box = (n, c) => [...Array(8)].map((_, i) => i < n ? ["lô", c || "alt"] : "");
+  const noise = [2, 3, 6.5, 3, 2, 7, 3, 2, 6, 2, 3, 2, 3, 2];
+  const raw = (from, to) => { const out = []; for (let a = from; a < to; a += 2) out.push({ a, b: a + 2, t: "thô", c: "go" }); return out; };
+  const small = (from, to) => { const out = []; for (let a = from; a < to; a += 2) out.push({ a, b: a + 2, t: "gộp", c: "alt", lane: 1 }); return out; };
+  const alarm = (now) => ({
+    spans: [{ a: -20, b: 0, t: "up = 1", c: "ok" }, { a: 0, b: Math.min(now, 50), t: "up = 0", c: "bad" }, ...(now > 50 ? [{ a: 50, b: now, t: "up = 1", c: "ok" }] : []),
+      { a: -20, b: 6, t: "bình thường", c: "ok", lane: 1 }, { a: 6, b: Math.min(now, 36), t: "đang chờ", c: "warn", lane: 1 }, ...(now > 36 ? [{ a: 36, b: Math.min(now, 56), t: "đang bật", c: "bad", lane: 1 }] : []), ...(now > 56 ? [{ a: 56, b: now, t: "đã ổn", c: "ok", lane: 1 }] : [])],
+    marks: [...(now > 36 ? [{ at: 36, t: "!", c: "bad", lane: 2 }] : []), ...(now > 56 ? [{ at: 56, t: "✓", c: "ok", lane: 2 }] : [])] });
+  return {
+    id: "v2-ch05", vol: 2, ch: 5, title: "Metrics monitoring", vi: "Giám sát số liệu và cảnh báo", folder: "vol2/ch05-metrics-monitoring",
+    one: "Bộ thu thập **kéo** số liệu mỗi 5 giây, hàng đợi giữ hộ khi kho hỏng, kho nén theo chuỗi, và luật chỉ báo khi lỗi **kéo dài đủ lâu**.",
+    search: "Step-by-step animation in Vietnamese of a metrics monitoring and alerting system: pull collectors, a queue in front of the time series store, delta-of-delta compression, WAL, blocks and rollups. Shows how alert rules wait before firing and what happens when the store dies.",
+    comps: [
+      { n: "Dịch vụ", k: "api", on: ["s1", "s2", "reg"], role: "Tự đăng ký địa chỉ mỗi 15 giây và phơi số liệu ở `/metrics`.", miss: "Không đăng ký lại trong 2 phút thì bị xóa khỏi danh sách." },
+      { n: "Bộ thu thập", k: "worker", on: ["c0", "c1"], role: "Mỗi 5 giây kéo `/metrics` của phần target thuộc mình và tự sinh `up`.", miss: "Thiếu nó: im lặng có thể là đã chết, có thể là không có gì để gửi." },
+      { n: "Redis Stream", k: "queue", on: ["rd"], role: "Giữ các lô số liệu cho tới khi kho ghi xong.", miss: "Thiếu nó: kho tắt bao lâu thì biểu đồ thủng bấy lâu." },
+      { n: "Ingester", k: "worker", on: ["ing"], role: "Đọc hàng đợi, ghi vào kho, **chỉ xác nhận sau khi** kho báo thành công.", miss: "Xác nhận trước khi ghi: kho lỗi là mất lô đó." },
+      { n: "Kho chuỗi thời gian", k: "db", on: ["ts"], role: "Ghi WAL, nén trong RAM, cắt thành khối trên đĩa, gộp theo phút, xóa theo hạn.", miss: "Dùng bảng thường: mỗi điểm tốn thêm vài chục byte." },
+      { n: "Bộ đánh giá luật", k: "clock", on: ["ev", "e1", "e2"], role: "Mỗi 10 giây chạy truy vấn của từng luật, giữ trạng thái chờ và bật.", miss: "Thiếu nó: phải có người ngồi nhìn biểu đồ." },
+      { n: "PostgreSQL", k: "db", on: ["pg"], role: "Giữ luật, trạng thái cảnh báo, và khóa để chỉ một bản API đánh giá.", miss: "Thiếu khóa: mỗi sự cố báo hai lần." },
+      { n: "Kênh thông báo", k: "bell", on: ["bell"], role: "Nhận một tin cho cả nhóm cảnh báo cùng luật, kèm tin đã ổn khi hết lỗi.", miss: "Báo riêng từng máy: mười máy sập là mười cuộc gọi." },
+    ],
+    boards: {
+      why: { cols: 4, items: {
+        us: { k: "client", at: [1, 1], n: "Khách hàng" }, s1: { k: "api", at: [2, 1], n: "checkout", v: "chạy tốt" },
+        dev: { k: "user", at: [2, 2], n: "Người trực", v: "không biết gì" },
+        ch: { w: "line", at: [3, 1, 2, 2], title: "Tỉ lệ lỗi của checkout", max: 30, mark: { y: 5, t: "ngưỡng 5%" }, series: [{ pts: [1, 1, 2, 1, 1, 2, 1, 1], c: "ok" }] },
+      } },
+      naive: { cols: 4, items: {
+        s1: { k: "api", at: [1, 1], n: "checkout-1", sub: "tự đẩy số liệu" }, s2: { k: "api", at: [1, 2], n: "search-2", sub: "tự đẩy số liệu" },
+        pg: { k: "db", at: [2, 1, 1, 2], n: "PostgreSQL", sub: "một điểm là một dòng" },
+        say: { w: "bars", at: [3, 1, 2, 1], title: "Một điểm tốn bao nhiêu chỗ", rows: [["dữ liệu thật", 1, "", "off"], ["đầu dòng và chỉ mục", 1, "", "off"]] },
+        gap: { w: "cells", at: [3, 2, 2, 1], title: "Các điểm của checkout-1", rows: [{ l: "mỗi 5 giây một điểm", c: ["812", "812", "813", "", "", "", ""] }] },
+      } },
+      flap: { cols: 4, items: {
+        ch: { w: "line", at: [3, 1, 2, 2], title: "Tỉ lệ lỗi, dao động quanh ngưỡng", max: 12, mark: { y: 5, t: "ngưỡng 5%" }, series: [{ pts: noise, c: "warn" }] },
+        ev: { k: "clock", at: [1, 1, 1, 2], n: "Đánh giá luật", sub: "vượt ngưỡng là báo" }, bell: { k: "bell", at: [2, 1, 1, 2], n: "Điện thoại người trực", v: "0 cuộc gọi" },
+      } },
+      main: { cols: 6, items: {
+        s1: { k: "api", at: [1, 1], n: "checkout-1" }, s2: { k: "api", at: [1, 3], n: "search-2" },
+        c0: { k: "worker", at: [2, 1], n: "collector-0" }, reg: { k: "file", at: [3, 1], n: "Danh sách target", sub: "do API giữ" }, c1: { k: "worker", at: [2, 3], n: "collector-1" },
+        rd: { k: "queue", at: [3, 3], n: "Redis Stream", sub: "samples" }, ing: { k: "worker", at: [4, 3], n: "Ingester" }, ts: { k: "db", at: [5, 3], n: "Kho", sub: "WAL + khối" }, ev: { k: "clock", at: [4, 1], n: "Đánh giá luật" },
+        q: { w: "cells", at: [6, 3], title: "Chờ ghi vào kho", rows: [{ l: "0 lô", c: box(0) }] },
+        up: { w: "line", at: [5, 2, 2, 1], title: "count(up)", max: 6, series: [{ pts: [0, 0], c: "off" }] },
+        bell: { k: "bell", at: [5, 1], n: "Kênh gọi trực", v: "yên lặng" },
+      } },
+      comp: { cols: 2, items: {
+        tt: { w: "table", at: [1, 1], title: "Thời gian (ms)", cols: ["gốc", "khác biệt", "khác biệt của nó", "ghi bằng"], rows: [["1000", "", "", ""], ["6000", "", "", ""], ["11000", "", "", ""], ["16003", "", "", ""]] },
+        vv: { w: "table", at: [2, 1], title: "Giá trị", cols: ["gốc", "XOR với số trước", "ghi bằng"], rows: [["812", "", ""], ["812", "", ""], ["813", "", ""]] },
+        by: { w: "bars", at: [1, 2, 2, 1], title: "Byte cho mỗi điểm", rows: [["Không nén", 100, "16", "off"], ["Khối 2 phút trên đĩa, gồm cả nhãn", 1, "", "off"], ["Trong RAM, chạy thật", 1, "", "off"], ["Counter tăng đều", 1, "", "off"]] },
+      } },
+      store: { cols: 5, items: {
+        ing: { k: "worker", at: [1, 1, 1, 2], n: "Ingester" }, ts: { k: "db", at: [2, 1, 1, 2], n: "Kho", sub: "Go, tự viết" },
+        mem: { w: "cells", at: [3, 1, 3, 1], title: "Đang giữ", rows: [{ l: "WAL trên đĩa", c: ["", "", "", "", "", ""] }, { l: "head trong RAM, đã nén", c: ["", "", "", "", "", ""] }] },
+        blk: { w: "time", at: [3, 2, 3, 1], title: "Khối trên đĩa", from: 0, to: 14, ticks: ["05:30", "05:37", "05:44"], lanes: ["Khối thô, 2 phút", "Khối gộp, mỗi phút một điểm"], spans: [...raw(4, 8), ...small(0, 8)] },
+      } },
+      rate: { cols: 2, items: {
+        tb: { w: "table", at: [1, 1], title: "http_requests_total, mỗi 5 giây", cols: ["counter", "trừ thẳng", "rate hiểu là"], rows: [["40", "", ""], ["50", "", ""], ["60", "", ""], ["5", "", ""], ["15", "", ""]] },
+        ch: { w: "line", at: [2, 1], title: "Giá trị thô", max: 70, series: [{ pts: [40, 50, 60, 5, 15], c: "go", t: "khởi động lại ở điểm thứ tư" }] },
+      } },
+      alert: { cols: 6, items: {
+        tl: { w: "time", at: [4, 1, 3, 3], title: "Luật: up < 1, kéo dài 30 giây", from: -20, to: 80, ticks: ["-20 giây", "sập", "20", "40", "60", "80 giây"], lanes: ["search-2", "Trạng thái luật", "Thông báo"], ...alarm(6) },
+        ts: { k: "db", at: [1, 2], n: "Kho" }, ev: { k: "clock", at: [2, 2], n: "Đánh giá luật", sub: "mỗi 10 giây" }, pg: { k: "db", at: [3, 1], n: "Postgres", sub: "trạng thái cảnh báo", v: "chưa có gì" }, bell: { k: "bell", at: [3, 3], n: "Kênh gọi trực", v: "yên lặng" },
+      } },
+      grp: { cols: 5, items: {
+        ts: { k: "db", at: [1, 1, 1, 2], n: "Kho" }, ins: { w: "cells", at: [4, 1, 2, 1], title: "10 instance", rows: [{ l: "up", c: [...Array(10)].map(() => ["1", "ok"]) }] },
+        e1: { k: "clock", at: [2, 1], n: "API bản 1" }, e2: { k: "clock", at: [2, 2], n: "API bản 2" },
+        pg: { k: "db", at: [3, 2], n: "PostgreSQL", sub: "khóa 5151" }, bell: { k: "bell", at: [3, 1], n: "Kênh gọi trực", v: "0 cuộc gọi" },
+        no: { w: "note", at: [4, 2, 2, 1], t: "Mất kết nối tới instance **(10)**", c: "ok", hide: true },
+      } },
+      end: { cols: 2, items: {
+        l: { w: "bars", at: [1, 1], title: "Từ lúc hỏng tới lúc báo", rows: [["search-2 sập", 31, "36 giây", "go"], ["checkout lỗi 25%", 74, "86 giây", "go"], ["payments-1 rò bộ nhớ", 100, "116 giây", "go"]] },
+        n: { w: "note", at: [2, 1], t: "**Im lặng không có nghĩa là ổn.** Phải phân biệt được: ổn, chết, và không nhìn thấy gì.", c: "ok" },
+      } },
+    },
+    steps: [
+      { p: 0, b: "why", h: "Dịch vụ đang chạy tốt, hay chỉ là chưa ai kêu?", t: "Không đo thì không biết. Biểu đồ bên phải là thứ ta muốn có, nhưng lúc này chưa ai nhìn thấy nó.", flows: [{ f: "us", to: "s1", m: "thanh toán", c: "ok" }, { f: "s1", to: "us", m: "200", c: "ok" }] },
+      { p: 0, b: "why", h: "Một phần tư số request bắt đầu lỗi", t: "Người trực biết tin từ khách hàng, muộn và thiếu chi tiết. Hệ thống giám sát phải nói trước khách, và chỉ nói khi đáng nói.", flows: [
+        { f: "us", to: "s1", m: "thanh toán" }, { f: "s1", to: "us", m: "500", c: "bad", set: { s1: { s: "hot", v: "lỗi 25%" }, ch: { series: [{ pts: [1, 1, 2, 1, 22, 25, 24, 25], c: "bad" }] } } },
+        { f: "us", to: "dev", m: "sao không trả được?", c: "warn", set: { dev: { s: "hot", v: "biết từ khách" } } }] },
+
+      { p: 1, b: "naive", h: "Ý đầu tiên: mỗi dịch vụ tự ghi vào PostgreSQL", t: "Một điểm chỉ có 16 byte dữ liệu thật, nhưng mỗi dòng phải kèm **vài chục byte** đầu dòng và chỉ mục. Hàng triệu chuỗi thì phần thừa lớn hơn phần thật.", flows: [
+        { f: "s1", to: "pg", m: "INSERT" }, { f: "s2", to: "pg", m: "INSERT", w: true, note: "Mã chuỗi, thời gian, giá trị.", set: { say: { rows: [["dữ liệu thật", 30, "16 byte", "ok"], ["đầu dòng và chỉ mục", 80, "vài chục byte", "bad"]] } } }] },
+      { p: 1, b: "naive", h: "Kho tắt thì số liệu rơi mất", t: "Dịch vụ không giữ hộ điểm nào. Đúng lúc có sự cố, thứ ta cần xem nhất lại là khoảng trống.", set: { pg: { s: "down", v: "đang tắt" } }, flows: [
+        { f: "s1", to: "pg", m: "INSERT", x: true, c: "bad", set: { gap: { rows: [{ l: "mỗi 5 giây một điểm", c: ["812", "812", "813", ["mất", "bad"], ["mất", "bad"], ["mất", "bad"], ""] }] } } }] },
+      { p: 1, b: "naive", h: "Một dịch vụ im lặng: chết, hay không có gì để gửi?", t: "Khi dịch vụ tự đẩy, kho chỉ thấy là không có gì tới. Hai trường hợp trông giống hệt nhau.", set: { pg: { s: "", v: "search-2: không rõ" }, s2: { s: "down", v: "đã chết" } }, flows: [
+        { f: "s1", to: "pg", m: "INSERT", c: "ok", set: { gap: { rows: [{ l: "mỗi 5 giây một điểm", c: ["812", "812", "813", ["mất", "bad"], ["mất", "bad"], ["mất", "bad"], "840"] }] } } }] },
+      { p: 1, b: "flap", h: "Vượt ngưỡng là gọi ngay", t: "Tỉ lệ lỗi nhảy qua lại quanh 5%. Mỗi lần nhô lên là một cuộc gọi, kể cả lúc 3 giờ sáng. Vài hôm sau người trực sẽ tắt chuông.", flows: [
+        { f: "ev", to: "bell", m: "6,5%", c: "bad", set: { bell: { v: "1 cuộc gọi" } } }, { f: "ev", to: "bell", m: "7%", c: "bad", set: { bell: { v: "2 cuộc gọi" } } }, { f: "ev", to: "bell", m: "6%", c: "bad", set: { bell: { v: "3 cuộc gọi", s: "hot" } } }] },
+
+      { p: 2, b: "main", h: "Mỗi bộ thu thập tự biết phần việc của mình", t: "Dịch vụ tự đăng ký mỗi 15 giây. Hai bộ thu thập đọc cùng một danh sách rồi tính `crc32(url) % 2`, không cần bàn với nhau.", flows: [
+        { f: "reg", to: "c0", m: "danh sách", c: "alt", note: "Dịch vụ vắng mặt 2 phút thì bị xóa khỏi danh sách.", set: { c0: { v: "phần dư 0" } } }, { f: "reg", to: "c1", m: "danh sách", c: "alt", w: true, set: { c1: { v: "phần dư 1" } } }] },
+      { p: 2, b: "main", h: "Kéo số liệu về, mỗi 5 giây một lần", t: "Kéo được thì ghi `up = 1`, không được thì `up = 0`. Vì ta chủ động hỏi, **không trả lời** là một câu trả lời rõ ràng.", flows: [
+        { f: "c0", to: "s1", m: "GET /metrics" }, { f: "c1", to: "s2", m: "GET /metrics", w: true },
+        { f: "s1", to: "c0", m: "số liệu", c: "alt" }, { f: "s2", to: "c1", m: "số liệu", c: "alt", w: true, note: "Bộ thu thập gắn thêm nhãn `job`, `instance` và chuỗi `up`." }] },
+      { p: 2, b: "main", h: "Đi qua hàng đợi trước khi vào kho", t: "Lô chỉ được xóa khỏi danh sách chờ **sau khi** kho báo đã ghi. Kho chậm hay tắt thì lô nằm lại, bộ thu thập không hề hay biết.", flows: [
+        { f: "c0", to: "rd", m: "XADD", c: "alt" }, { f: "c1", to: "rd", m: "XADD", c: "alt", w: true, set: { q: { rows: [{ l: "2 lô", c: box(2) }] } } },
+        { f: "rd", to: "ing", m: "2 lô", c: "alt" }, { f: "ing", to: "ts", m: "POST /write", c: "alt" },
+        { f: "ts", to: "ing", m: "đã ghi", c: "ok", set: { up: { series: [{ pts: [5, 5], c: "ok" }] } } }, { f: "ing", to: "rd", m: "XACK", c: "ok", set: { q: { rows: [{ l: "0 lô", c: box(0) }] } } }] },
+      { p: 2, b: "comp", h: "Nén thời gian: ghi phần lệch của phần lệch", t: "Điểm tới đều mỗi 5.000 ms, nên khác biệt gần như không đổi, và khác biệt của khác biệt gần như luôn là 0. Số 0 chỉ tốn **1 bit** thay vì 64.", set: { tt: { rows: [["1000", "", "", "mốc đầu"], ["6000", "5000", "", ""], ["11000", "5000", "0", "1 bit"], ["16003", "5003", "3", "9 bit"]], hl: { 2: "ok", 3: "warn" } } } },
+      { p: 2, b: "comp", h: "Nén giá trị: chỉ ghi các bit khác số trước", t: "Hai giá trị liền nhau thường giống nhau. XOR chúng ra toàn bit 0 thì ghi 1 bit, khác thì ghi đoạn bit khác nhau ở giữa.", set: { vv: { rows: [["812", "", "nguyên số"], ["812", "0", "1 bit"], ["813", "khác 0", "đoạn bit khác nhau"]], hl: { 1: "ok", 2: "warn" } }, by: { rows: [["Không nén", 100, "16", "bad"], ["Khối 2 phút trên đĩa, gồm cả nhãn", 60, "khoảng 9,6", "warn"], ["Trong RAM, chạy thật", 25.6, "khoảng 4,1", "ok"], ["Counter tăng đều", 11.4, "1,82", "ok"]] } } },
+      { p: 2, b: "store", h: "Ghi nhật ký trước, rồi mới vào bộ nhớ", t: "WAL là file chỉ ghi nối thêm, ép xuống đĩa mỗi giây. Kho chết thì đọc lại WAL để dựng lại phần trong RAM, mất tối đa khoảng 1 giây.", flows: [
+        { f: "ing", to: "ts", m: "lô số liệu", n: 3, c: "alt" }, { f: "ts", to: "ts", m: "1. nối vào WAL", c: "warn", set: { mem: { rows: [{ l: "WAL trên đĩa", c: [["lô", "warn"], ["lô", "warn"], ["lô", "warn"], "", "", ""] }, { l: "head trong RAM, đã nén", c: ["", "", "", "", "", ""] }] } } },
+        { f: "ts", to: "ts", m: "2. vào head", c: "ok", set: { mem: { rows: [{ l: "WAL trên đĩa", c: [["lô", "warn"], ["lô", "warn"], ["lô", "warn"], "", "", ""] }, { l: "head trong RAM, đã nén", c: [["lô", "ok"], ["lô", "ok"], ["lô", "ok"], "", "", ""] }] } } }] },
+      { p: 2, b: "store", h: "Cứ 2 phút, cắt head thành khối trên đĩa", t: "Một khối thô giữ mọi điểm, một khối gộp giữ mỗi phút một điểm (avg, min, max, last). Khối đã đóng thì không sửa nữa. Thật ra ngoài đời thường cắt mỗi 2 giờ.", flows: [
+        { f: "ts", to: "ts", m: "đóng 05:38 tới 05:40", c: "ok", set: { blk: { spans: [...raw(4, 10), ...small(0, 10)] }, mem: { rows: [{ l: "WAL trên đĩa, đã bỏ phần cũ", c: ["", "", "", "", "", ""] }, { l: "head trong RAM, đã nén", c: ["", "", "", "", "", ""] }] } } }] },
+      { p: 2, b: "store", h: "Bỏ bản chi tiết cũ, giữ bản gộp", t: "Khối thô quá 6 phút bị xóa cả file, rất rẻ. Năm khối gộp nhỏ nhập thành một. Xem khoảng cũ thì kho tự lấy bản gộp.", flows: [
+        { f: "ts", to: "ts", m: "dọn lúc 05:44", c: "warn", note: "Số của lần chạy thử: giữ thô 6 phút, nhập khối gộp mỗi 10 phút.", set: { blk: { spans: [...raw(8, 14), { a: 0, b: 10, t: "một khối gộp 10 phút", c: "alt", lane: 1 }, ...small(10, 14)] } } }] },
+      { p: 2, b: "rate", h: "Không ai nhìn counter thô, ta nhìn tốc độ tăng", t: "Dịch vụ khởi động lại thì counter về 0. `rate` thấy số **giảm** thì hiểu là bắt đầu lại, chứ không tính ra tốc độ âm.", set: { tb: { rows: [["40", "", ""], ["50", "+10", "+10"], ["60", "+10", "+10"], ["5", "-55", "+5"], ["15", "+10", "+10"]], hl: { 3: "warn" } } } },
+      { p: 2, b: "flap", h: "Luật có thời gian chờ thì hết báo nhầm", t: "Cùng đường biểu đồ lúc nãy. Phải vượt ngưỡng **liên tục** đủ 60 giây mới bật. Tụt xuống giữa chừng thì bỏ, đếm lại từ đầu.", set: { ev: { sub: "phải kéo dài 60 giây" }, ch: { series: [{ pts: noise, c: "ok" }] } }, flows: [
+        { f: "ev", to: "ev", m: "vượt, bắt đầu chờ", c: "warn", set: { ev: { v: "đang chờ" } } }, { f: "ev", to: "ev", m: "tụt xuống, bỏ", c: "ok", set: { ev: { v: "bình thường" }, bell: { v: "0 cuộc gọi", s: "good" } } }] },
+      { p: 2, b: "alert", h: "search-2 sập: thấy sau 6 giây, chưa gọi ai", t: "Lần kéo kế tiếp ghi `up = 0`. Bộ đánh giá thấy vượt ngưỡng và ghi nhận trạng thái **đang chờ**.", flows: [
+        { f: "ev", to: "ts", m: "up < 1?" }, { f: "ts", to: "ev", m: "search-2 = 0", c: "bad" }, { f: "ev", to: "pg", m: "đang chờ", c: "warn", set: { pg: { v: "đang chờ" }, tl: alarm(30) } }] },
+      { p: 2, b: "alert", h: "Đủ 30 giây thì bật, và chỉ gọi một lần", t: "Giây 36 cảnh báo bật. Dịch vụ sống lại thì khoảng 6 giây sau có tin đã ổn. Ở đây ta cho nó sống lại ở giây 50.", flows: [
+        { f: "ev", to: "pg", m: "đang bật", c: "bad", set: { pg: { v: "đang bật" }, tl: alarm(48) } }, { f: "ev", to: "bell", m: "ĐANG LỖI", c: "bad", note: "Vẫn lỗi thì 10 phút sau mới nhắc lại.", set: { bell: { v: "1 cuộc gọi", s: "hot" } } },
+        { f: "ts", to: "ev", m: "search-2 = 1", c: "ok" }, { f: "ev", to: "bell", m: "ĐÃ ỔN", c: "ok", set: { tl: alarm(80), pg: { v: "đã xóa cảnh báo" }, bell: { v: "đã báo ổn", s: "good" } } }] },
+
+      { p: 3, b: "main", h: "Kho chết: số liệu xếp hàng chờ", t: "Tắt cứng kho 89 giây. Bộ thu thập vẫn chạy bình thường, còn ingester thử lại với khoảng chờ tăng dần và **không** xác nhận lô nào.", set: { ts: { s: "down", v: "đã chết" }, c0: { v: "vẫn chạy" }, c1: { v: "vẫn chạy" }, up: { series: [{ pts: [5, 5, 5, 0, 0, 0], c: "bad", t: "tạm thời không vẽ được" }] } }, flows: [
+        { f: "c0", to: "rd", m: "XADD", c: "alt", n: 3 }, { f: "c1", to: "rd", m: "XADD", c: "alt", n: 3, w: true, set: { q: { rows: [{ l: "31 lô chưa ghi", c: [...Array(7)].map(() => ["lô", "warn"]).concat([["…", "warn"]]) }] } } },
+        { f: "ing", to: "ts", m: "POST /write", x: true, c: "bad", note: "Chưa ghi được nên lô vẫn nằm trong danh sách chờ." }] },
+      { p: 3, b: "main", h: "Kho chết thì mọi luật cũng câm", t: "Không truy vấn được nên không luật nào bật, trông giống hệt mọi thứ đang ổn. Vì vậy bộ đánh giá **tự báo** khi mù quá 60 giây.", flows: [
+        { f: "ev", to: "ts", m: "up < 1?", x: true, c: "bad" }, { f: "ev", to: "bell", m: "KHÔNG ĐỌC ĐƯỢC KHO", c: "bad", note: "Đo được 63 giây sau khi kho chết. Tin này không đi qua luật nào.", set: { bell: { v: "giám sát bị mù", s: "hot" } } }] },
+      { p: 3, b: "main", h: "Kho sống lại, biểu đồ không có lỗ", t: "Kho đọc lại 86 bản ghi WAL trong vòng 1 giây. Ingester xả hết 31 lô trong khoảng 7 giây, mỗi điểm mang sẵn thời gian gốc nên về đúng chỗ.", set: { ts: { s: "good", v: "đọc lại WAL" } }, flows: [
+        { f: "rd", to: "ing", m: "31 lô", c: "alt", n: 5 }, { f: "ing", to: "ts", m: "ghi bù", c: "alt", n: 5, w: true, set: { up: { series: [{ pts: [5, 5, 5, 5, 5, 5], c: "ok", t: "đủ 5 instance suốt thời gian đó" }] } } },
+        { f: "ing", to: "rd", m: "XACK", c: "ok", set: { q: { rows: [{ l: "0 lô", c: box(0) }] } } }, { f: "ev", to: "bell", m: "ĐÃ ỔN", c: "ok", set: { bell: { v: "đọc lại được kho", s: "good" } } }] },
+      { p: 3, b: "grp", h: "Mười máy cùng sập vẫn chỉ một cuộc gọi", t: "Hai bản API cùng chạy nhưng chỉ bản giữ khóa mới đánh giá luật. Bản đó chết thì khóa tự nhả, bản kia lên thay. Cảnh báo cùng luật được gom lại.", set: { ins: { rows: [{ l: "up", c: [...Array(10)].map(() => ["0", "bad"]) }] } }, flows: [
+        { f: "e1", to: "pg", m: "xin khóa", c: "ok", set: { e1: { v: "giữ khóa", s: "good" } } }, { f: "e2", to: "pg", m: "xin khóa", c: "off", w: true, set: { e2: { v: "chỉ phục vụ API" } } },
+        { f: "ts", to: "e1", m: "10 chuỗi up = 0", c: "bad" }, { f: "e1", to: "bell", m: "một tin", c: "warn", set: { bell: { v: "1 cuộc gọi" }, no: { hide: false } } }] },
+
+      { p: 4, b: "end", h: "Điều cần giữ lại", t: "Thời gian báo gồm: chu kỳ kéo, cửa sổ tính của truy vấn, thời gian chờ của luật và chu kỳ đánh giá. Muốn nhanh hơn thì phải chịu báo nhầm nhiều hơn." },
+    ],
+    book: {
+      nums: [["5 giây", "chu kỳ kéo số liệu"], ["16 → 1,82 byte", "một điểm của counter tăng đều sau khi nén"], ["36 giây", "từ lúc instance sập tới lúc báo, trong đó chờ 30 giây"], ["89 giây", "kho tắt mà không mất điểm nào, xả bù trong khoảng 7 giây"], ["60 giây", "không đọc được kho thì tự báo là đang mù"]],
+      ask: ["Biết sự cố trước khi khách hàng báo.", "Kho hỏng tạm thời không làm mất số liệu.", "Lưu rất nhiều điểm với ít chỗ.", "Xem được cả khoảng gần chi tiết lẫn khoảng xa ở mức gộp.", "Không báo nhầm, không báo trùng, và không im lặng khi chính mình hỏng."],
+      naive: [
+        ["Mỗi điểm là một dòng PostgreSQL", "Phần đầu dòng và chỉ mục lớn hơn 16 byte dữ liệu thật", "Kho theo chuỗi, nén thời gian và giá trị riêng"],
+        ["Ghi thẳng vào kho", "Kho tắt là biểu đồ thủng", "Hàng đợi ở giữa, chỉ XACK sau khi ghi xong"],
+        ["Dịch vụ tự đẩy số liệu", "Im lặng không rõ là chết hay không có gì để gửi", "Kéo về, sinh ra chuỗi `up`"],
+        ["Vượt ngưỡng là gọi", "Dao động quanh ngưỡng thành nhiều cuộc gọi vô ích", "Phải vượt liên tục đủ thời gian"],
+        ["Không có cảnh báo nghĩa là ổn", "Kho chết thì mọi luật im lặng", "Bộ đánh giá tự báo khi không đọc được kho"],
+      ],
+      flow: [
+        ["Một điểm số liệu đi vào", ["Dịch vụ đăng ký, bộ thu thập lấy danh sách", "Kéo `/metrics`, gắn nhãn, sinh `up`", "XADD vào Redis Stream", "Ingester đọc, POST vào kho, thành công mới XACK", "Kho nối vào WAL rồi thêm vào head"]],
+        ["Từ RAM xuống đĩa", ["Hết 2 phút, cộng thêm ít giây chờ điểm muộn, thì cắt khối", "Ghi khối thô và khối gộp theo phút", "Bỏ phần WAL tương ứng", "Xóa khối thô quá hạn, nhập các khối gộp nhỏ"]],
+        ["Một cảnh báo", ["Mỗi 10 giây chạy truy vấn của từng luật", "Vượt ngưỡng: đang chờ", "Liên tục đủ thời gian: bật, gửi một tin cho cả nhóm", "Hết vượt ngưỡng: gửi tin đã ổn"]],
+      ],
+      why: [
+        ["Kéo thay vì đẩy", "`up = 0` là tín hiệu chắc chắn, một nơi quyết định tần suất", "Việc chạy vài giây có thể bị bỏ sót; khó với máy sau tường lửa"],
+        ["Hàng đợi trước kho", "Kho tắt không mất số liệu", "Thêm một thành phần; chỉ giữ tối đa khoảng 200.000 tin"],
+        ["fsync WAL mỗi giây", "Ghi nhanh", "Mất điện có thể mất khoảng 1 giây"],
+        ["Khối đã đóng thì không sửa", "Đọc đơn giản, xóa cả file", "Điểm đến quá muộn bị từ chối"],
+        ["Gộp theo phút", "Vẽ được khoảng dài khi bản thô đã xóa", "Mất chi tiết trong phút"],
+        ["Chia việc bằng băm lấy phần dư", "Không cần điều phối", "Đổi số bộ thu thập thì hầu hết target đổi chủ"],
+      ],
+      fail: [
+        ["Kho chết", "Lô nằm trong hàng đợi, ingester thử lại; kho đọc lại WAL rồi nhận bù"],
+        ["Ingester chết khi đang giữ lô", "Sau 30 giây không ai xác nhận, `XAUTOCLAIM` giao lô cho người khác"],
+        ["Bản ghi WAL ghi dở", "CRC sai nên bị bỏ qua"],
+        ["Dịch vụ khởi động lại", "Counter về 0, `rate` coi là bắt đầu lại"],
+        ["Bản API đang đánh giá luật chết", "Khóa PostgreSQL tự nhả, bản kia lấy được ở lần thử kế tiếp"],
+        ["Bộ đánh giá không đọc được kho", "Quá 60 giây thì gửi thẳng vào kênh gọi trực"],
+      ],
+      terms: [["Chuỗi (series)", "một tên số liệu cùng một bộ nhãn cố định"], ["Counter", "số chỉ tăng, về 0 khi tiến trình khởi động lại"], ["Gauge", "số lên xuống tự do, như bộ nhớ"], ["Histogram", "nhiều counter đếm số request nhanh hơn từng mốc, dùng để ước lượng p95"], ["WAL", "nhật ký ghi trước, đọc lại để phục hồi"], ["Head", "phần dữ liệu mới nhất còn trong RAM"], ["Tắt tiếng (silence)", "vẫn tính cảnh báo nhưng không gửi thông báo, dùng khi bảo trì"]],
+      remember: ["Kéo về thì im lặng cũng là tín hiệu.", "Xác nhận với hàng đợi **sau** khi kho đã ghi.", "Dữ liệu đều đặn thì ghi phần lệch: 1 bit cho phần lớn điểm.", "WAL trước, RAM sau, rồi khối; khối đóng là không sửa.", "Cảnh báo cần thời gian chờ, gom nhóm và tin báo đã ổn.", "Ai đó phải canh chính hệ thống giám sát."],
+      qa: [
+        ["Cửa sổ của `rate` dài hơn thì cảnh báo thay đổi thế nào?", "Số mượt hơn, ít báo nhầm, nhưng bật chậm và tắt chậm. Ở đây lỗi checkout sửa xong 56 giây mới hết báo, vì cửa sổ là 1 phút."],
+        ["Việc chạy 3 giây mỗi đêm thì đo thế nào?", "Kéo mỗi 5 giây rất dễ bỏ lỡ. Cho nó đẩy số liệu tới một chỗ trung gian, rồi kéo từ đó."],
+        ["Thêm nhãn `user_id` thì sao?", "Số chuỗi nhân lên theo số người dùng. Một triệu người thành ít nhất hàng triệu chuỗi, kho hết RAM. Thông tin đó nên để trong log."],
+        ["Có tính lại p95 từ khối gộp avg, min, max không?", "Không, vì đã mất phân bố. Nhưng khối gộp còn giữ `last` của các counter bucket, nên vẫn ước lượng được p95 từ histogram."],
+        ["Cả bộ đánh giá lẫn kho cùng chết thì ai báo?", "Cần một dịch vụ bên ngoài nhận nhịp tim từ hệ thống giám sát, và gọi người khi nhịp tim dừng."],
+      ],
+    },
+  };
+})();
+/* The player. SCENE (tools/book/scenes/*.js) is plain data: boards say where things stand, steps say what
+   changes and which messages travel. State is cumulative while consecutive steps stay on one board. */
+{
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+const md = (s) => esc(s).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
+const PARTS = [["Bài toán", "ink"], ["Cách nghĩ thông thường", "bad"], ["Thiết kế", "go"], ["Khi có sự cố", "warn"], ["Cần nhớ", "ok"]];
+const ICON = {
+  client: ["ink", "M4 5h16v11H4zM2 19h20"], phone: ["ink", "M7 2h10v20H7zM11 18.5h2"], user: ["ink", "M12 4a4 4 0 1 1 0 8 4 4 0 0 1 0-8zM4 21c0-5 4-6.500 8-6.500s8 1.500 8 6.500"],
+  lb: ["run", "M12 6v4M12 10L5 16M12 10l7 6M12 10v6M10 2h4v4h-4zM3 16h4v5H3zM10 16h4v5h-4zM17 16h4v5h-4z"], api: ["run", "M4 4h16v7H4zM4 13h16v7H4zM8 7.500h.01M8 16.500h.01M12 7.500h5M12 16.500h5"],
+  worker: ["run", "M12 8a4 4 0 1 1 0 8 4 4 0 0 1 0-8zM12 2v4M12 18v4M2 12h4M18 12h4M5 5l3 3M16 16l3 3M19 5l-3 3M8 16l-3 3"], search: ["run", "M10 4a6 6 0 1 1 0 12 6 6 0 0 1 0-12zM15 15l6 6"],
+  lock: ["run", "M6 11h12v9H6zM8 11V8a4 4 0 0 1 8 0v3"], clock: ["run", "M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18zM12 7v5l3 3"], chart: ["run", "M4 20V10M10 20V4M16 20v-8M3 20h18"],
+  db: ["data", "M4 6c0-4 16-4 16 0v12c0 4-16 4-16 0zM4 6c0 4 16 4 16 0M4 12c0 4 16 4 16 0"], cache: ["data", "M13 2L5 14h6l-1 8 8-12h-6z"], store: ["data", "M4 6h16l-2 14H6zM4 6c0-3 16-3 16 0"], file: ["data", "M6 3h8l4 4v14H6zM14 3v4h4"],
+  queue: ["queue", "M3 7h18v10H3zM9 7v10M15 7v10"], bell: ["queue", "M6 17V11a6 6 0 0 1 12 0v6zM4 17h16M10 20h4"], mail: ["queue", "M3 6h18v12H3zM3 6l9 7 9-7"],
+  cdn: ["out", "M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18zM3 12h18M12 3c5 5 5 13 0 18M12 3c-5 5-5 13 0 18"], ext: ["out", "M7 18h10a4 4 0 0 0 1-8 6 6 0 0 0-11-1 4.500 4.500 0 0 0 0 9z"], pin: ["out", "M12 21s7-7 7-12a7 7 0 0 0-14 0c0 5 7 12 7 12zM12 7a2 2 0 1 1 0 4 2 2 0 0 1 0-4z"], money: ["out", "M3 6h18v12H3zM12 9a3 3 0 1 1 0 6 3 3 0 0 1 0-6zM6 9v.01M18 15v.01"],
+};
+const icon = (k) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICON[k][1]}"/></svg>`;
+const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+/* ---- widgets: state object -> HTML ---- */
+const tone = (c) => c ? `t-${c}` : "";
+const head = (s) => s.title ? `<h4>${md(s.title)}</h4>` : "";
+const pair = (x) => Array.isArray(x) ? x : [x, x === "" ? "off" : "go"];
+const W = {
+  node: (s) => `<div class="node k-${ICON[s.k][0]} ${s.s ? "s-" + s.s : ""}">${icon(s.k)}<b>${esc(s.n)}</b>${s.sub ? `<small>${esc(s.sub)}</small>` : ""}${s.v ? `<span class="v">${esc(s.v)}</span>` : ""}${s.load !== undefined ? `<div class="load"><i style="width:${Math.min(100, s.load)}%"></i></div>` : ""}</div>`,
+  table: (s) => `<div class="box">${head(s)}<table>${s.cols ? `<tr>${s.cols.map((c) => `<th>${esc(c)}</th>`).join("")}</tr>` : ""}${s.rows.map((r, i) => `<tr class="${tone((s.hl || {})[i])}">${r.map((c) => `<td>${esc(String(c).length < 6 ? String(c).replace(/ /g, "\u00a0") : c)}</td>`).join("")}</tr>`).join("").replace(/ class=""/g, "")}</table></div>`,
+  bars: (s) => `<div class="box">${head(s)}${s.rows.map(([l, v, t, c]) => `<div class="bar ${tone(c || "go")}"><span>${esc(l)}</span><em>${esc(t)}</em><i style="--w:${Math.max(1, Math.min(100, v))}%"></i></div>`).join("")}</div>`,
+  cells: (s) => `<div class="box">${head(s)}${s.rows.map((r) => `<div class="cells">${r.l ? `<span>${esc(r.l)}</span>` : ""}${r.c.map(pair).map(([t, c]) => `<b class="${tone(c)}">${esc(t)}</b>`).join("")}</div>`).join("")}</div>`,
+  code: (s) => `<div class="box">${head(s)}<pre>${esc(s.t)}</pre></div>`,
+  note: (s) => `<div class="note ${tone(s.c || "go")}"><div>${md(s.t)}</div></div>`,
+  time: (s) => {
+    const at = (x) => (x - s.from) / (s.to - s.from) * 100, lanes = s.lanes || [""];
+    return `<div class="box">${head(s)}<div class="time">${lanes.map((l, i) => `<div class="lane ${l ? "named" : ""}">${l ? `<small>${esc(l)}</small>` : ""}${(s.spans || []).filter((x) => (x.lane || 0) === i).map((x) => `<div class="sp ${tone(x.c || "go")}" style="left:${at(x.a)}%;width:${at(x.b) - at(x.a)}%">${esc(x.t)}</div>`).join("")}${(s.marks || []).filter((x) => (x.lane || 0) === i).map((x) => `<div class="mk ${tone(x.c || "go")}" style="left:${at(x.at)}%">${esc(x.t)}</div>`).join("")}</div>`).join("")}<div class="ax">${(s.ticks || [s.from, s.to]).map((x) => `<span>${esc(x)}</span>`).join("")}</div></div></div>`;
+  },
+  ring: (s) => {
+    const p = (a, r) => [150 + r * Math.sin(a * Math.PI / 180), 125 - r * Math.cos(a * Math.PI / 180)];
+    const arc = ({ a, b, c }) => { const [x, y] = p(a, 88), [u, v] = p(b, 88); return `<path class="${tone(c || "go")}" d="M${x} ${y}A88 88 0 ${(b - a + 360) % 360 > 180 ? 1 : 0} 1 ${u} ${v}" fill="none" stroke="var(--c)" stroke-width="9" opacity=".45"/>`; };
+    return `<div class="box">${head(s)}<svg class="ring" viewBox="0 0 300 250"><circle cx="150" cy="125" r="88" fill="none" stroke="var(--line)" stroke-width="3"/>${(s.arcs || []).map(arc).join("")}${(s.nodes || []).map((n) => { const [x, y] = p(n.a, 88), [u, v] = p(n.a, 113); return `<g class="${tone(n.c || "go")}"><circle style="cx:${x}px;cy:${y}px" r="11" fill="var(--c)"/><text x="${u + 12 * Math.sin(n.a * Math.PI / 180)}" y="${v}" font-size="14">${esc(n.t)}</text></g>`; }).join("")}${(s.keys || []).map((k) => { const [x, y] = p(k.a, 88), [u, v] = p(k.a, 64); return `<g class="${tone(k.c || "ink")}"><rect x="${x - 5}" y="${y - 5}" width="10" height="10" fill="var(--c)" stroke="var(--bg)"/><text x="${u}" y="${v}" font-size="13">${esc(k.t)}</text></g>`; }).join("")}</svg></div>`;
+  },
+  map: (s) => {
+    const n = s.n || 0, g = [...Array(Math.max(0, n - 1))].map((_, i) => (i + 1) * 100 / n);
+    return `<div class="box">${head(s)}<svg class="map" viewBox="-1 -1 102 102">${(s.hl || []).map(([c, r, t]) => `<rect class="${tone(t || "go")}" x="${c * 100 / n}" y="${r * 100 / n}" width="${100 / n}" height="${100 / n}" fill="var(--c)" opacity=".22"/>`).join("")}<rect x="0" y="0" width="100" height="100" fill="none" stroke="var(--ink)" stroke-width=".7"/>${g.map((x) => `<path d="M${x} 0V100M0 ${x}H100" stroke="var(--line)" stroke-width=".4"/>`).join("")}${(s.rects || []).map(([x, y, w, h, c, t]) => `<g class="${tone(c || "off")}"><rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${c && c !== "off" ? "color-mix(in srgb, var(--c) 18%, transparent)" : "none"}" stroke="var(--c)" stroke-width=".6"/>${t ? `<text x="${x + w / 2}" y="${y + h / 2}" font-size="5">${esc(t)}</text>` : ""}</g>`).join("")}${(s.lines || []).map((l) => `<path class="${tone(l.c || "go")}" d="M${l.p.map((q) => q.join(" ")).join("L")}" fill="none" stroke="var(--c)" stroke-width="${l.w || 1.3}" stroke-linejoin="round" ${l.dash ? 'stroke-dasharray="3 2"' : ""}/>`).join("")}${(s.circles || []).map((c) => `<circle class="${tone(c.c || "go")}" style="cx:${c.x}px;cy:${c.y}px" r="${c.r}" fill="var(--c)" fill-opacity=".1" stroke="var(--c)" stroke-width=".7"/>`).join("")}${(s.pts || []).map((q) => `<g class="${tone(q.c || "ink")}"><circle style="cx:${q.x}px;cy:${q.y}px" r="${q.r || 2}" fill="var(--c)"/>${q.t ? `<text x="${Math.min(92, Math.max(8, q.x))}" y="${q.y < 8 ? q.y + 6 : q.y - 5}" font-size="5">${esc(q.t)}</text>` : ""}</g>`).join("")}</svg></div>`;
+  },
+  tree: (s) => {
+    const kids = (id) => s.nodes.filter((n) => (n.p ?? null) === id), pos = {}, wide = (n) => Math.max(26, String(n.t).length * 7.4 + 14);
+    let x = 0, deep = 0;
+    const walk = (n, d) => { deep = Math.max(deep, d); const k = kids(n.id); if (!k.length) { pos[n.id] = [x + wide(n) / 2, d]; x += wide(n) + 10; } else { const from = x; k.forEach((c) => walk(c, d + 1)); const mid = (pos[k[0].id][0] + pos[k[k.length - 1].id][0]) / 2; pos[n.id] = [Math.max(mid, from + wide(n) / 2), d]; x = Math.max(x, pos[n.id][0] + wide(n) / 2 + 10); } };
+    kids(null).forEach((n) => walk(n, 0));
+    const y = (d) => 16 + d * 48, w = Math.max(200, x);
+    return `<div class="box">${head(s)}<svg class="tree" viewBox="0 0 ${w} ${y(deep) + 16}" style="max-width:${w * 1.15}px">${s.nodes.filter((n) => n.p !== undefined && n.p !== null).map((n) => `<path class="${tone(n.c || "off")}" d="M${pos[n.p][0]} ${y(pos[n.p][1]) + 13}L${pos[n.id][0]} ${y(pos[n.id][1]) - 13}" stroke="var(--c)" stroke-width="${n.c && n.c !== "off" ? 2.5 : 1.3}"/>`).join("")}${s.nodes.map((n) => { const [a, d] = pos[n.id], v = wide(n); return `<g class="${tone(n.c || "off")}"><rect x="${a - v / 2}" y="${y(d) - 13}" width="${v}" height="26" rx="7" fill="${n.c && n.c !== "off" ? "color-mix(in srgb, var(--c) 20%, var(--bg))" : "var(--bg)"}" stroke="var(--c)" stroke-width="1.6"/><text x="${a}" y="${y(d)}" font-size="13">${esc(n.t)}</text></g>`; }).join("")}</svg></div>`;
+  },
+  line: (s) => {
+    const px = (i, n) => 4 + i * 192 / (n - 1), py = (v) => 92 - v / s.max * 84;
+    return `<div class="box">${head(s)}<svg viewBox="0 0 200 100"><path d="M4 6V92H198" fill="none" stroke="var(--ink)" stroke-width="1"/>${s.mark ? `<path class="t-bad" d="M4 ${py(s.mark.y)}H198" stroke="var(--c)" stroke-dasharray="4 3"/><text x="196" y="${py(s.mark.y) - 6}" font-size="7.5" style="text-anchor:end">${esc(s.mark.t)}</text>` : ""}${s.series.map((l) => `<path class="${tone(l.c || "go")}" d="M${l.pts.map((v, i) => `${px(i, l.pts.length)} ${py(v)}`).join("L")}" fill="none" stroke="var(--c)" stroke-width="2.2" stroke-linejoin="round"/>`).join("")}</svg><div class="cells">${s.series.filter((l) => l.t).map((l) => `<b class="${tone(l.c || "go")}">${esc(l.t)}</b>`).join("")}</div></div>`;
+  },
+};
+const draw = (s) => W[s.w || "node"](s);
+
+/* Replace only what differs, so that widths and positions can glide. */
+function morph(a, b) {
+  if (a.nodeType !== b.nodeType || a.nodeName !== b.nodeName) return a.replaceWith(b.cloneNode(true));
+  if (a.nodeType === 3) { if (a.data !== b.data) a.data = b.data; return; }
+  for (const { name } of [...a.attributes]) if (!b.hasAttribute(name)) a.removeAttribute(name);
+  for (const { name, value } of [...b.attributes]) if (a.getAttribute(name) !== value) a.setAttribute(name, value);
+  const x = [...a.childNodes], y = [...b.childNodes];
+  y.forEach((n, i) => x[i] ? morph(x[i], n) : a.append(n.cloneNode(true)));
+  x.slice(y.length).forEach((n) => n.remove());
+}
+
+/* ---- state of every step: before (when it opens) and after (all its messages delivered) ---- */
+const steps = SCENE.steps, frames = [];
+const patch = (state, set) => { const out = { ...state }; for (const [id, p] of Object.entries(set || {})) out[id] = { ...out[id], ...p }; return out; };
+steps.forEach((s, i) => {
+  const base = i && steps[i - 1].b === s.b && !s.reset ? frames[i - 1].after : SCENE.boards[s.b].items;
+  const before = patch(base, s.set);
+  let after = before;
+  for (const f of s.flows || []) after = patch(after, f.set);
+  frames.push({ before, after });
+});
+
+const standalone = document.body.classList.contains("solo");
+let at = 0, playing = false, frozen = false, board = null, els = {}, clock = 0, last = 0, live = null, handle = 0;
+const speed = () => Number($("speed").value);
+
+/* ---- layout: a grid as written on wide stages; on narrow ones each column becomes a row ---- */
+function place(name) {
+  const b = SCENE.boards[name], grid = $("grid"), narrow = $("stage").clientWidth < 620;
+  grid.innerHTML = "";
+  els = {};
+  grid.style.gridTemplateColumns = `repeat(${narrow ? 12 : b.cols}, minmax(0, 1fr))`;
+  grid.style.gap = narrow ? "38px 10px" : b.cols > 5 ? "34px 40px" : "";
+  const all = Object.entries(b.items);
+  for (const [id, s] of all) {
+    const e = document.createElement("div");
+    e.className = "it";
+    e.innerHTML = draw(s);
+    if (!narrow) { const [c, r, cs = 1, rs = 1] = s.at; e.style.gridArea = `${r} / ${c} / span ${rs} / span ${cs}`; }
+    els[id] = e;
+    grid.append(e);
+  }
+  if (!narrow) return;
+  let row = 1;
+  for (let c = 1; c <= b.cols; c++) {
+    const here = all.filter(([, s]) => s.at[0] === c).sort((x, y) => x[1].at[1] - y[1].at[1]);
+    const nodes = here.filter(([, s]) => !s.w);
+    // Neighbours that talk to each other need room for the line: two stand apart, three stand in a column.
+    const ids = nodes.map(([id]) => id), talk = steps.some((s) => s.b === name && (s.flows || []).some((f) => f.f !== f.to && ids.includes(f.f) && ids.includes(f.to)));
+    const per = talk && nodes.length > 2 ? 1 : 3;
+    for (let i = 0; i < nodes.length; i += per) {
+      const few = nodes.slice(i, i + per), span = few.length === 1 ? 6 : talk ? 5 : 12 / few.length;
+      few.forEach(([id], k) => { els[id].style.gridArea = `${row} / ${few.length === 1 ? 4 : talk ? 1 + k * 7 : 1 + k * span} / span 1 / span ${span}`; });
+      row++;
+    }
+    for (const [id] of here.filter(([, s]) => s.w)) els[id].style.gridArea = `${row++} / 1 / span 1 / span 12`;
+  }
+}
+function fill(state) {
+  for (const [id, e] of Object.entries(els)) {
+    const s = state[id], html = draw(s);
+    if (e.dataset.html !== html) { e.dataset.html = html; const t = document.createElement("template"); t.innerHTML = html; morph(e.firstElementChild, t.content.firstElementChild); }
+    e.classList.toggle("gone", !!s.hide);
+  }
+}
+/* Give everything the height of its tallest state, so that nothing jumps between steps. */
+function measure() {
+  const say = $("say"), flow = $("flow");
+  say.style.minHeight = flow.style.minHeight = $("stage").style.minHeight = "";
+  let hs = 0, hf = 0, hg = 0;
+  const need = {};
+  for (const [name] of Object.entries(SCENE.boards)) {
+    place(name);
+    const high = {};
+    steps.forEach((s, i) => {
+      if (s.b !== name) return;
+      for (const st of [frames[i].before, frames[i].after]) { fill(st); for (const id in els) high[id] = Math.max(high[id] || 0, els[id].firstElementChild.offsetHeight); }
+    });
+    need[name] = high;
+    for (const id in els) els[id].style.minHeight = high[id] + "px";
+    hg = Math.max(hg, $("grid").scrollHeight);
+  }
+  steps.forEach((s, i) => { words(i); hs = Math.max(hs, say.offsetHeight); hf = Math.max(hf, flow.offsetHeight); });
+  say.style.minHeight = hs + "px";
+  flow.style.minHeight = hf + "px";
+  if ($("stage").clientWidth >= 620) $("stage").style.minHeight = Math.min(430, hg + 52) + "px";
+  measure.need = need;
+  board = null;
+}
+
+/* ---- wires ---- */
+const box = (id) => { const g = $("stage").getBoundingClientRect(), r = els[id].firstElementChild.getBoundingClientRect(); return { x: r.left - g.left, y: r.top - g.top, w: r.width, h: r.height }; };
+const mid = (r) => [r.x + r.w / 2, r.y + r.h / 2];
+function clip(r, [tx, ty], gap, [ox, oy]) {
+  const [mx, my] = mid(r), cx = mx + ox, cy = my + oy, dx = tx - cx, dy = ty - cy;
+  const kx = dx ? ((dx > 0 ? r.x + r.w : r.x) - cx) / dx : Infinity, ky = dy ? ((dy > 0 ? r.y + r.h : r.y) - cy) / dy : Infinity;
+  const k = Math.min(kx, ky), len = Math.hypot(dx, dy) || 1;
+  return [cx + dx * k + dx / len * gap, cy + dy * k + dy / len * gap];
+}
+function route(from, to, off, state) {
+  const a = box(from), b = box(to), [ax, ay] = mid(a), [bx, by] = mid(b), len = Math.hypot(bx - ax, by - ay) || 1;
+  if (from === to) return { d: `M${a.x + 14} ${a.y - 2}Q${ax} ${a.y - 26} ${a.x + a.w - 14} ${a.y - 2}`, self: true };
+  const nx = -(by - ay) / len, ny = (bx - ax) / len, S = $("stage");
+  const others = Object.keys(els).filter((id) => id !== from && id !== to && !state[id].hide).map(box);
+  // Bend around the middle of the gap, not of the centres: a wide panel would otherwise swallow the bend.
+  const u = clip(a, [bx, by], 0, [0, 0]), v = clip(b, [ax, ay], 0, [0, 0]), hx = (u[0] + v[0]) / 2, hy = (u[1] + v[1]) / 2;
+  let best = null;
+  for (const bend of [0, 45, -45, 90, -90, 140, -140, 200, -200]) {
+    const c = [hx + nx * (off + bend * 2), hy + ny * (off + bend * 2)], sh = [nx * off, ny * off];
+    const p = clip(a, c, 3, sh), q = clip(b, c, 7, sh);
+    let cost = Math.abs(bend) / 60;
+    for (let i = 1; i < 20; i++) {
+      const t = i / 20, x = (1 - t) ** 2 * p[0] + 2 * t * (1 - t) * c[0] + t * t * q[0], y = (1 - t) ** 2 * p[1] + 2 * t * (1 - t) * c[1] + t * t * q[1];
+      if (others.some((r) => x > r.x - 5 && x < r.x + r.w + 5 && y > r.y - 5 && y < r.y + r.h + 5)) cost += 3;
+      if (x < 4 || y < 4 || x > S.clientWidth - 4 || y > S.clientHeight - 4) cost += 4;
+    }
+    if (!best || cost < best.cost) best = { cost, d: `M${p}Q${c} ${q}`, c, q };
+  }
+  const g = Math.atan2(best.q[1] - best.c[1], best.q[0] - best.c[0]), w = (s) => `${best.q[0] - Math.cos(g + s) * 11} ${best.q[1] - Math.sin(g + s) * 11}`;
+  best.head = `M${w(.5)}L${best.q}L${w(-.5)}`;
+  return best;
+}
+
+function words(i) {
+  const s = steps[i], name = (id) => (!frames[i].after[id].w && frames[i].after[id].n) || frames[i].after[id].title || SCENE.boards[s.b].items[id].label || id;
+  $("say").children[0].textContent = s.h;
+  $("say").children[1].innerHTML = md(s.t);
+  $("flow").innerHTML = (s.flows || []).map((f, k) => `<li data-n="${k + 1}" class="t-${f.c || "go"}"><b>${esc(name(f.f))}${f.f === f.to ? "" : ` → ${esc(name(f.to))}`}${f.m ? `: ${esc(f.m)}` : ""}</b>${md(f.note || "")}</li>`).join("") || `<li class="none">Bước này không có dữ liệu di chuyển.</li>`;
+}
+
+/* ---- one step ---- */
+const DUR = 1250, GAP = 260;
+function open(i) {
+  const s = steps[i], f = frames[i];
+  const fresh = board !== s.b;
+  if (fresh) { place(s.b); for (const id in els) els[id].style.minHeight = measure.need[s.b][id] + "px"; board = s.b; }
+  fill(f.before);
+  words(i);
+  const used = new Set((s.flows || []).flatMap((x) => [x.f, x.to, ...Object.keys(x.set || {})]).concat(Object.keys(s.set || {}), s.keep || []));
+  for (const id in els) els[id].classList.toggle("dim", !!(s.flows || []).length && !used.has(id));
+  const active = new Set((s.flows || []).flatMap((x) => [x.f, x.to]));
+  document.querySelectorAll(".comps dl > div").forEach((e, k) => e.classList.toggle("on", SCENE.comps[k].on.some((id) => active.has(id))));
+  live = { i, flows: [], end: 0 };
+  let t = 200, start = 0;
+  (s.flows || []).forEach((x, k) => { if (!(x.w && k)) start = t; live.flows.push({ ...x, start, stop: start + DUR + (x.n > 1 ? 350 : 0), state: 0 }); t = Math.max(t, live.flows[k].stop + GAP); });
+  live.end = t;
+  wire();
+  clock = calm ? live.end + 1 : 0;
+  $("stage").setAttribute("aria-label", `${s.h}. ${s.t} ` + (s.flows || []).map((x, k) => `${k + 1}. ${$("flow").children[k].textContent}`).join(" "));
+  tick(performance.now(), true);
+}
+function wire() {
+  const svg = document.querySelector(".wires"), over = $("over"), state = frames[live.i].after;
+  svg.innerHTML = over.innerHTML = "";
+  const groups = {};
+  live.flows.forEach((x) => { (groups[[x.f, x.to].sort().join("|")] ||= []).push(x); });
+  live.flows.forEach((x, k) => {
+    const g = groups[[x.f, x.to].sort().join("|")], j = g.indexOf(x), off = (j - (g.length - 1) / 2) * 25 * (x.f < x.to ? 1 : -1);
+    const r = route(x.f, x.to, off, state), e = document.createElementNS("http://www.w3.org/2000/svg", "g");
+    e.innerHTML = `<path d="${r.d}"/><path class="head" d="${r.head || ""}"/>`;
+    e.setAttribute("class", `t-${x.c || "go"}${x.x ? " cut" : ""}`);
+    svg.append(e);
+    x.g = e; x.path = e.firstChild; x.len = x.path.getTotalLength(); x.state = 0;
+    const m = x.path.getPointAtLength(x.len * (r.self ? .9 : g.length > 1 && !x.x ? .36 + .28 * (j / (g.length - 1)) : .5));
+    x.num = Object.assign(document.createElement("div"), { className: `num t-${x.c || "go"}`, textContent: k + 1 });
+    x.num.style.transform = `translate(${m.x - 11}px, ${m.y - 11}px)`;
+    x.num.style.visibility = "hidden";
+    over.append(x.num);
+    x.pk = [...Array(Math.min(9, x.n || 1))].map((_, q) => { const p = document.createElement("span"); p.className = `pk t-${x.c || "go"}${q || !x.m ? " dot" : ""}`; if (!q && x.m) p.textContent = x.m; p.style.visibility = "hidden"; over.append(p); return p; });
+  });
+}
+const ease = (t) => t < .5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2;
+function move() {
+  const s = $("stage"), W = s.clientWidth;
+  let changed = false;
+  live.flows.forEach((x, k) => {
+    const li = $("flow").children[k];
+    if (clock >= x.start && !x.state) { x.state = 1; x.g.classList.add("run"); }
+    const running = clock >= x.start && clock < x.stop;
+    li.className = `t-${x.c || "go"} ${running ? "on" : clock >= x.stop ? "done" : ""}`;
+    x.pk.forEach((p, q) => {
+      const t = (clock - x.start - q * 90) / DUR, stopAt = x.x ? .55 : 1;
+      const on = x.x ? t > 0 && clock < live.end - GAP + 400 && !(clock >= live.end) : t > 0 && t < 1;
+      p.style.visibility = on || (x.x && t > 0 && !q) ? "visible" : "hidden";
+      if (p.style.visibility === "hidden") return;
+      const e = Math.min(ease(Math.min(1, t)), stopAt), pt = x.path.getPointAtLength(x.len * e);
+      if (x.x && e >= stopAt && !q) { p.classList.add("x"); p.classList.remove("dot"); if (!p.dataset.x) { p.dataset.x = 1; p.textContent = `✕ ${x.m || ""}`; } }
+      const w = p.offsetWidth, h = p.offsetHeight;
+      p.style.transform = `translate(${Math.max(4, Math.min(W - w - 4, pt.x - w / 2))}px, ${pt.y - h / 2}px)`;
+    });
+    if (clock >= x.stop && x.state < 2) {
+      x.state = 2; changed = true;
+      if (!x.x) x.num.style.visibility = "visible";
+      if (!x.x && clock < x.stop + 200) { const e = els[x.to]; e.classList.remove("hit"); void e.offsetWidth; e.classList.add("hit"); }
+    }
+  });
+  if (changed) { let st = frames[live.i].before; live.flows.forEach((x) => { if (x.state === 2) st = patch(st, x.set); }); fill(st); }
+}
+function wait() {
+  const s = steps[at], n = (s.h + s.t).length * 42 + (s.flows || []).reduce((a, f) => a + (f.note || "").length * 18, 0);
+  return Math.max(live.end + 900, 1300 + n);
+}
+function tick(now, once) {
+  cancelAnimationFrame(handle);
+  const dt = Math.min(60, now - last);
+  last = now;
+  if (!frozen && !once) clock += dt * speed();
+  move();
+  if (playing && clock >= wait()) { if (at < steps.length - 1) return show(at + 1); playing = false; button(); }
+  if (!frozen && (playing || clock < live.end + 500)) handle = requestAnimationFrame((t) => tick(t));
+}
+const GO = { play: ["Phát", "M7 4v16l13-8z"], pause: ["Tạm dừng", "M6 4h4v16H6zM14 4h4v16h-4z"] };
+function button() { const [l, d] = GO[playing ? "pause" : "play"]; $("go").innerHTML = `<svg viewBox="0 0 24 24"><path d="${d}"/></svg>`; $("go").setAttribute("aria-label", l); $("say").setAttribute("aria-live", playing ? "off" : "polite"); }
+function show(i) {
+  at = Math.max(0, Math.min(steps.length - 1, i));
+  frozen = false;
+  open(at);
+  const s = steps[at];
+  [...$("parts").children].forEach((b, k) => { if (k === s.p) { b.setAttribute("aria-current", "step"); const n = $("parts"); if (b.offsetLeft < n.scrollLeft || b.offsetLeft + b.offsetWidth > n.scrollLeft + n.clientWidth) n.scrollLeft = b.offsetLeft - 20; } else b.removeAttribute("aria-current"); });
+  $("seek").value = at;
+  $("seek").setAttribute("aria-valuetext", `Bước ${at + 1}: ${s.h}`);
+  $("count").textContent = `${at + 1}/${steps.length}`;
+  button();
+  last = performance.now();
+  handle = requestAnimationFrame((t) => tick(t));
+}
+const step = (d) => { playing = false; show(at + d); };
+function toggle() {
+  if (playing) { playing = false; frozen = true; return button(); }
+  playing = true;
+  if (at === steps.length - 1 && clock >= live.end) return show(0);
+  frozen = false; button(); last = performance.now(); tick(last);
+}
+
+$("parts").innerHTML = PARTS.map(([p, c]) => `<button style="--pc:var(--${c})">${p}</button>`).join("");
+[...$("parts").children].forEach((b, k) => { b.onclick = () => { playing = false; show(steps.findIndex((s) => s.p === k)); }; });
+document.querySelector(".comps dl").innerHTML = SCENE.comps.map((c) => `<div class="k-${ICON[c.k][0]}">${icon(c.k)}<dt>${esc(c.n)}</dt><dd>${md(c.role)}</dd><dd>${md(c.miss)}</dd></div>`).join("");
+$("seek").max = steps.length - 1;
+$("go").onclick = toggle;
+$("first").onclick = () => { playing = false; show(0); };
+$("prev").onclick = () => step(-1);
+$("next").onclick = () => step(1);
+$("redo").onclick = () => step(0);
+$("seek").oninput = () => { playing = false; show(Number($("seek").value)); };
+document.addEventListener("keydown", (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey || e.target.matches("select, input") || !(standalone || e.target.closest("#player"))) return;
+  if (e.key === "ArrowRight") step(1);
+  else if (e.key === "ArrowLeft") step(-1);
+  else if (e.key === " " && !e.target.matches("button, a, summary")) { e.preventDefault(); toggle(); }
+});
+playing = standalone && !calm;
+measure();
+show(0);
+let wide = $("stage").clientWidth;
+const again = () => { measure(); const c = clock; show(at); if (c > live.end) clock = live.end + 1; };
+const sized = new ResizeObserver(() => { if ($("stage").clientWidth !== wide) { wide = $("stage").clientWidth; again(); } });
+sized.observe($("stage"));
+document.fonts?.ready.then(again);
+window.player = { show(i) { playing = false; show(i); }, finish() { clock = live.end + 1; tick(performance.now(), true); }, get steps() { return steps; } };
+}
+</script>
+</body>
+</html>

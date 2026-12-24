@@ -1,0 +1,655 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Payment system: hoạt hình</title>
+<meta name="claude:search" content="Step-by-step animation in Vietnamese of a payment system: checkout, signed webhooks, inbox and outbox tables, double-entry ledger, refunds and daily reconciliation. Shows how lost, duplicated and late webhooks are handled without losing or double counting money.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;600;700;800&display=swap">
+<style>
+/* Shared by the animation pages and the book: tokens first, then the player. */
+:root { color-scheme: light dark; --bg: light-dark(#ffffff, #0e1116); --ink: light-dark(#0c0f14, #eef1f6); --soft: light-dark(#4d5562, #a7afbd); --line: light-dark(#c9ced6, #3a424f); --pane: light-dark(#f1f3f6, #181d25); --go: light-dark(#0a5cff, #6ea2ff); --ok: light-dark(#00794a, #3ecf8e); --bad: light-dark(#d81e17, #ff7a72); --warn: light-dark(#9a5b00, #ffb938); --alt: light-dark(#7430d9, #bd93ff); --c: var(--go); }
+:root[data-theme=light] { color-scheme: light; }
+:root[data-theme=dark] { color-scheme: dark; }
+* { box-sizing: border-box; min-width: 0; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.55 "Be Vietnam Pro", system-ui, "Segoe UI", sans-serif; overflow-x: clip; }
+button, select, input { font: inherit; color: inherit; }
+button { cursor: pointer; }
+a { color: var(--go); }
+:focus-visible { outline: 3px solid var(--go); outline-offset: 2px; }
+code { font: .9em ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace; background: var(--pane); padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
+.wrap { max-width: 1240px; margin: 0 auto; padding: 0 clamp(16px, 3vw, 32px); }
+.t-go { --c: var(--go); } .t-ok { --c: var(--ok); } .t-bad { --c: var(--bad); } .t-warn { --c: var(--warn); } .t-alt { --c: var(--alt); } .t-off { --c: var(--line); } .t-ink { --c: var(--ink); }
+
+.top { padding-block: 14px 8px; }
+.top a { display: inline-block; padding: 8px 0; margin-right: 20px; font-size: 15px; }
+.top h1 { font-size: clamp(26px, 4vw, 42px); line-height: 1.1; font-weight: 800; margin: 2px 0 0; letter-spacing: -.02em; text-wrap: balance; }
+
+#parts { display: flex; overflow-x: auto; border-bottom: 1px solid var(--line); }
+#parts button { flex: 1 0 auto; min-height: 44px; padding: 6px 12px; background: none; border: 0; border-bottom: 4px solid transparent; color: var(--soft); white-space: nowrap; }
+#parts button[aria-current] { color: var(--ink); font-weight: 600; border-color: var(--pc, var(--go)); }
+#parts button:focus-visible { outline-offset: -4px; }
+#say { padding: 16px 0 10px; }
+#say h2 { font-size: clamp(19px, 2.2vw, 24px); line-height: 1.25; font-weight: 700; margin: 0 0 4px; text-wrap: balance; }
+#say p { margin: 0; max-width: 84ch; }
+
+.show { display: grid; grid-template-columns: minmax(0, 1fr) 290px; gap: 20px; align-items: stretch; }
+#stage { position: relative; background: var(--pane); border-radius: 14px; padding: 26px 22px; }
+#grid { display: grid; gap: 34px 58px; align-items: center; align-content: center; height: 100%; position: relative; z-index: 1; }
+#stage svg.wires { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.wires path { fill: none; stroke: var(--line); stroke-width: 1.5; stroke-dasharray: 4 5; }
+.wires .run path { stroke: var(--c); stroke-width: 3; stroke-dasharray: none; }
+.wires .run.cut path:first-child { stroke-dasharray: 7 6; }
+.wires path.head { display: none; }
+.wires .run path.head { display: block; stroke-linejoin: round; stroke-linecap: round; }
+#over { position: absolute; inset: 0; pointer-events: none; z-index: 2; overflow: clip; border-radius: 14px; }
+.pk { position: absolute; left: 0; top: 0; display: block; background: var(--c); color: var(--bg); font-size: 13px; line-height: 1.25; font-weight: 600; padding: 4px 9px; border-radius: 99px; white-space: nowrap; box-shadow: 0 2px 8px rgb(0 0 0 / .25); }
+.pk.dot { width: 13px; height: 13px; padding: 0; }
+.pk.x { background: var(--bad); }
+.num { position: absolute; left: 0; top: 0; width: 22px; height: 22px; border-radius: 50%; background: var(--bg); border: 2px solid var(--c); color: var(--c); font-size: 13px; font-weight: 700; display: grid; place-items: center; line-height: 1; }
+
+.it { transition: opacity .3s; }
+.it.gone { opacity: 0 !important; visibility: hidden; }
+.it.dim { opacity: .42; }
+.it.dim:has(> .note), .it.dim.note { opacity: 1; }
+.it.hit > * { animation: hit .45s; }
+@keyframes hit { 40% { transform: scale(1.05); box-shadow: 0 0 0 5px color-mix(in srgb, var(--c) 35%, transparent); } }
+.node { background: var(--bg); border: 2px solid var(--ink); border-radius: 10px; padding: 9px 10px; text-align: center; transition: border-color .3s, background .3s; margin: 0 auto; max-width: 190px; min-height: inherit; }
+.node svg { width: 28px; height: 28px; display: block; margin: 0 auto 3px; fill: none; stroke: var(--k); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.node b { display: block; font-size: 14px; line-height: 1.25; font-weight: 700; overflow-wrap: break-word; }
+.node small { display: block; font-size: 13px; line-height: 1.3; color: var(--soft); overflow-wrap: break-word; }
+.node .v { display: inline-block; margin-top: 5px; font-size: 13px; line-height: 1.3; font-weight: 600; color: var(--c); font-variant-numeric: tabular-nums; }
+.node .load { height: 6px; border-radius: 3px; background: var(--pane); margin-top: 6px; overflow: hidden; }
+.node .load i { display: block; height: 100%; background: var(--c); transition: width .5s, background .3s; }
+.node.s-hot { border-color: var(--bad); --c: var(--bad); background: color-mix(in srgb, var(--bad) 9%, var(--bg)); }
+.node.s-good { border-color: var(--ok); --c: var(--ok); }
+.node.s-warn { border-color: var(--warn); --c: var(--warn); }
+.node.s-down { border-style: dashed; border-color: var(--bad); --c: var(--bad); background: repeating-linear-gradient(45deg, var(--bg) 0 8px, color-mix(in srgb, var(--bad) 14%, var(--bg)) 8px 16px); }
+.node.s-off { border-style: dashed; border-color: var(--line); color: var(--soft); }
+.k-ink { --k: var(--ink); } .k-run { --k: var(--go); } .k-data { --k: var(--alt); } .k-queue { --k: var(--warn); } .k-out { --k: var(--ok); }
+
+.box { background: var(--bg); border: 1.5px solid var(--line); border-radius: 10px; padding: 10px 12px; font-size: 13.5px; line-height: 1.4; min-height: inherit; }
+.box h4 { margin: 0 0 7px; font-size: 14px; line-height: 1.25; font-weight: 700; }
+.box table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+.box th { text-align: left; font-weight: 600; color: var(--soft); padding: 2px 8px 4px 0; font-size: 13px; }
+.box td { padding: 4px 8px 4px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; transition: background .3s; }
+.box tr[class] td { background: color-mix(in srgb, var(--c) 15%, transparent); font-weight: 600; }
+.box tr.t-off td { background: none; color: var(--soft); text-decoration: line-through; font-weight: 400; }
+.box .bar { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 1px 8px; margin-top: 6px; }
+.box .bar em { font-style: normal; font-weight: 700; color: var(--c); font-variant-numeric: tabular-nums; }
+.box .bar i { grid-column: 1 / -1; height: 9px; border-radius: 5px; background: var(--pane); overflow: hidden; }
+.box .bar i::before { content: ""; display: block; height: 100%; width: var(--w); background: var(--c); border-radius: 5px; transition: width .6s; }
+.box .cells { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 5px; }
+.box .cells > span { flex-basis: 100%; color: var(--soft); font-size: 13px; }
+.box .cells b { min-width: 28px; min-height: 28px; padding: 3px 7px; border-radius: 6px; border: 1.5px solid var(--c); background: color-mix(in srgb, var(--c) 16%, var(--bg)); font-weight: 600; font-size: 13px; display: grid; place-items: center; text-align: center; font-variant-numeric: tabular-nums; transition: background .3s, border-color .3s; }
+.box .cells b.t-off { background: none; border-style: dashed; color: var(--soft); }
+.box pre { margin: 0; white-space: pre-wrap; font: 13px/1.5 ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace; overflow-wrap: anywhere; }
+.box svg { display: block; width: 100%; height: auto; margin: 0 auto; overflow: visible; }
+.box svg.ring { max-width: 300px; } .box svg.map { max-width: 330px; } .box svg.tree { max-height: 330px; }
+.box svg text { fill: var(--ink); text-anchor: middle; dominant-baseline: central; font-weight: 600; }
+.box svg circle, .box svg rect { transition: cx .6s, cy .6s, r .4s, fill .3s, stroke .3s; }
+.note { background: var(--c); color: var(--bg); border-radius: 10px; padding: 14px 16px; font-weight: 600; font-size: 15px; line-height: 1.4; min-height: inherit; display: grid; align-content: center; }
+.note code { background: none; color: inherit; padding: 0; }
+.time { position: relative; margin-top: 4px; }
+.time .lane { position: relative; height: 34px; border-top: 1px solid var(--line); }
+.time .lane > small { position: absolute; left: 0; top: 1px; font-size: 13px; color: var(--soft); }
+.time .lane.named { height: 52px; } .time .lane.named .sp, .time .lane.named .mk { top: 22px; }
+.time .sp { position: absolute; top: 4px; height: 26px; border-radius: 6px; background: color-mix(in srgb, var(--c) 20%, var(--bg)); border: 1.5px solid var(--c); font-size: 13px; line-height: 22px; font-weight: 600; text-align: center; white-space: nowrap; overflow: hidden; transition: left .5s, width .5s; }
+.time .mk { position: absolute; top: 7px; width: 20px; height: 20px; margin-left: -10px; border-radius: 50%; background: var(--c); color: var(--bg); font-size: 12px; line-height: 20px; text-align: center; font-weight: 700; transition: left .5s; z-index: 1; }
+.time .ax { display: flex; justify-content: space-between; border-top: 1.5px solid var(--ink); font-size: 13px; color: var(--soft); padding-top: 2px; font-variant-numeric: tabular-nums; }
+
+#flow { list-style: none; margin: 0; padding: 0; font-size: 14.5px; line-height: 1.42; }
+#flow li { position: relative; padding: 7px 8px 7px 36px; border-radius: 8px; color: var(--soft); transition: background .3s; }
+#flow li::before { content: attr(data-n); position: absolute; left: 6px; top: 7px; width: 22px; height: 22px; border-radius: 50%; border: 2px solid var(--line); font-size: 13px; font-weight: 700; display: grid; place-items: center; line-height: 1; box-sizing: border-box; }
+#flow li > b:first-child { display: block; font-weight: 600; }
+#flow li.done, #flow li.on { color: var(--ink); }
+#flow li.done::before, #flow li.on::before { border-color: var(--c); color: var(--c); }
+#flow li.on { background: color-mix(in srgb, var(--c) 13%, transparent); }
+#flow li.on::before { background: var(--c); color: var(--bg); }
+#flow .none { padding-left: 8px; } #flow .none::before { display: none; }
+
+#play { position: sticky; bottom: 0; z-index: 4; background: var(--bg); border-top: 1px solid var(--line); margin-top: 14px; }
+#play .wrap { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 4px 16px; align-items: center; padding-block: 8px; }
+.keys { display: flex; gap: 6px; }
+#play button, #play select { min-height: 44px; min-width: 44px; border: 1px solid var(--line); border-radius: 9px; background: var(--pane); padding: 0 10px; }
+#play svg { width: 20px; height: 20px; fill: currentColor; display: block; margin: auto; }
+#play #go { background: var(--ink); border-color: var(--ink); color: var(--bg); min-width: 62px; }
+#seek { width: 100%; height: 32px; accent-color: var(--go); margin: 0; }
+#count { font-size: 14px; color: var(--soft); font-variant-numeric: tabular-nums; white-space: nowrap; margin-right: 10px; }
+
+.comps { padding-block: 30px 48px; }
+.comps h2 { font-size: 24px; line-height: 1.2; font-weight: 800; margin: 0 0 4px; }
+.comps > p { margin: 0 0 14px; color: var(--soft); }
+.comps dl { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); gap: 0 32px; margin: 0; }
+.comps dl > div { display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 0 12px; padding: 13px 0; border-top: 1px solid var(--line); align-content: start; }
+.comps svg { width: 32px; height: 32px; grid-row: span 3; fill: none; stroke: var(--k); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.comps dt { font-weight: 700; } .comps dd { margin: 0; font-size: 15px; }
+.comps dd + dd { color: var(--soft); }
+.comps .on dt { color: var(--go); } .comps .on { border-top: 2px solid var(--go); padding-top: 12px; }
+
+@media (max-width: 900px) {
+  .show { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  #stage { padding: 34px 12px 18px; margin-inline: calc(-1 * clamp(0px, 3vw, 8px)); }
+  #parts button { padding: 6px 10px; font-size: 15px; }
+}
+@media (max-width: 640px) {
+  .node { padding: 7px 5px; } .node b { font-size: 13px; } .node svg { width: 24px; height: 24px; }
+  #play .wrap { grid-template-columns: minmax(0, 1fr) auto; }
+  #seek { grid-column: 1; grid-row: 1; } #count { grid-column: 2; grid-row: 1; margin: 0; }
+  #play .right { display: contents; }
+}
+@media (prefers-reduced-motion: reduce) { *, *::before { transition: none !important; animation: none !important; } }
+</style>
+</head>
+<body class="solo">
+<header class="wrap top"><a href="../v2-ch11.html">← Chương trong sách</a><a href="../index.html">Mục lục</a><h1>Hệ thống thanh toán</h1></header>
+<section id="player" aria-label="Hoạt hình từng bước">
+<div class="wrap">
+<nav id="parts" aria-label="Các phần"></nav>
+<div id="say" aria-live="polite"><h2></h2><p></p></div>
+<div class="show">
+  <div id="stage" role="img"><svg class="wires" aria-hidden="true"></svg><div id="grid"></div><div id="over" aria-hidden="true"></div></div>
+  <ol id="flow" aria-label="Luồng dữ liệu của bước này"></ol>
+</div>
+</div>
+<div id="play"><div class="wrap">
+  <div class="keys">
+    <button id="first" aria-label="Về đầu"><svg viewBox="0 0 24 24"><path d="M5 5h3v14H5zM20 5v14L9 12z"/></svg></button>
+    <button id="prev" aria-label="Bước trước"><svg viewBox="0 0 24 24"><path d="M17 5v14L6 12z"/></svg></button>
+    <button id="go" aria-label="Phát"></button>
+    <button id="next" aria-label="Bước sau"><svg viewBox="0 0 24 24"><path d="M7 5v14l11-7z"/></svg></button>
+    <button id="redo" aria-label="Chạy lại bước này"><svg viewBox="0 0 24 24"><path d="M12 5V1L6 6l6 5V7a5 5 0 1 1-5 5H5a7 7 0 1 0 7-7z"/></svg></button>
+  </div>
+  <input id="seek" type="range" min="0" value="0" aria-label="Kéo tới bước">
+  <div class="right"><span id="count"></span>
+  <select id="speed" aria-label="Tốc độ"><option value="0.6">0.6×</option><option value="1" selected>1×</option><option value="1.5">1.5×</option><option value="2.5">2.5×</option></select></div>
+</div></div>
+<div class="wrap comps"><h2>Ai làm việc gì</h2><p>Thành phần đang tham gia bước trên màn hình được tô màu.</p><dl></dl></div>
+</section>
+<script>
+const SCENE = {
+  id: "v2-ch11", vol: 2, ch: 11, title: "Payment system", vi: "Hệ thống thanh toán", folder: "vol2/ch11-payment-system",
+  one: "Mỗi việc liên quan tới tiền có **một mã duy nhất** và được lưu trước khi gọi ra ngoài; tiền chỉ đi vào sổ cái kép, rồi mỗi ngày đối soát với file của cổng thanh toán.",
+  search: "Step-by-step animation in Vietnamese of a payment system: checkout, signed webhooks, inbox and outbox tables, double-entry ledger, refunds and daily reconciliation. Shows how lost, duplicated and late webhooks are handled without losing or double counting money.",
+  comps: [
+    { n: "API", k: "api", on: ["api"], role: "Nhận đơn, tự tính số tiền, gọi cổng thanh toán, nhận webhook và đổi trạng thái đơn.", miss: "Thiếu nó: trình duyệt phải tự báo giá và tự báo đã trả, không tin được." },
+    { n: "Cổng thanh toán", k: "money", on: ["psp"], role: "Bên ngoài, giữ trang trả tiền và thu tiền thật. Báo kết quả bằng webhook có chữ ký.", miss: "Ta không kiểm soát được nó: nó có thể lỗi, báo trễ, báo hai lần hoặc im lặng." },
+    { n: "Bảng đơn", k: "db", on: ["co"], role: "Trạng thái của từng đơn. Chỉ đổi theo mũi tên hợp lệ, và dòng bị khóa trong lúc đổi.", miss: "Thiếu nó: máy chết giữa lúc gọi ra ngoài là mất dấu đơn." },
+    { n: "Inbox", k: "mail", on: ["ib"], role: "Sổ các sự kiện đã nhận, khóa chính là mã sự kiện.", miss: "Thiếu nó: webhook gửi hai lần thì xử lý hai lần." },
+    { n: "Outbox", k: "queue", on: ["ob"], role: "Danh sách việc phải làm tiếp, ghi **cùng giao dịch** với việc đổi trạng thái.", miss: "Thiếu nó: đơn đã trả tiền nhưng máy chết, không ai ghi sổ." },
+    { n: "Vòng lặp nền", k: "worker", on: ["wk"], role: "Lấy việc từ outbox để ghi sổ, tạo lại phiên bị lỗi, tự hỏi những đơn chờ quá lâu.", miss: "Thiếu nó: mọi trục trặc phải chờ người sửa tay." },
+    { n: "Sổ cái kép", k: "db", on: ["lg", "lt", "wl", "led"], role: "Mỗi khoản tiền ghi ít nhất hai dòng, tổng Nợ bằng tổng Có. Chỉ ghi thêm, không sửa.", miss: "Thiếu nó: số dư sai mà không ai chỉ ra được sai từ đâu." },
+    { n: "Đối soát", k: "search", on: ["rec"], role: "Mỗi ngày so từng dòng trong file của cổng với sổ của ta.", miss: "Thiếu nó: hai bên lệch nhau mà cả hai đều tưởng mình đúng." },
+    { n: "Ngân hàng", k: "money", on: ["bank"], role: "Tiền thật về tài khoản của sàn, chỉ ghi nhận khi đối soát khớp hết.", miss: "Ghi nhận sớm thì che mất chỗ lệch." },
+  ],
+  boards: {
+    bare: { cols: 5, items: {
+      b: { k: "client", at: [1, 1], n: "Người mua", sub: "giỏ 790.000 ₫" }, api: { k: "api", at: [2, 1], n: "Sàn bán hàng" }, psp: { k: "money", at: [3, 1], n: "Cổng thanh toán", sub: "thu phí 1,5%" },
+      t: { w: "table", at: [4, 1, 2, 1], title: "790.000 ₫ thuộc về ai", cols: ["Bên nhận", "Số tiền"], rows: [["Gốm Bến Nước", ""], ["Trà Đồi Mây", ""], ["Hoa hồng của sàn", ""], ["Tổng", "790.000"]] },
+    } },
+    naive: { cols: 5, items: {
+      b: { k: "client", at: [1, 1, 1, 2], n: "Người mua" }, api: { k: "api", at: [2, 1, 1, 2], n: "API" }, psp: { k: "money", at: [3, 1], n: "Cổng thanh toán" },
+      pt: { w: "table", at: [4, 1, 2, 1], title: "Tiền cổng đã thu", cols: ["Của ai", "Số tiền"], rows: [["", ""], ["", ""]] },
+      od: { w: "table", at: [4, 2, 2, 1], title: "Đơn trong sổ ta", cols: ["Đơn", "Trạng thái"], rows: [["chưa có", ""]] },
+    } },
+    bal: { cols: 4, items: {
+      psp: { k: "money", at: [1, 1], n: "Cổng thanh toán" }, api: { k: "api", at: [2, 1], n: "API", sub: "cứ nhận là cộng" },
+      t: { w: "table", at: [3, 1, 2, 1], title: "Cột số dư", cols: ["Người bán", "Số dư"], rows: [["Gốm Bến Nước", "0"]] },
+      say: { w: "note", at: [3, 2, 2, 1], t: "Dư ra **399.000 ₫**, và cột số dư không kể được vì sao.", c: "bad", hide: true },
+    } },
+    main: { cols: 5, items: {
+      b: { k: "client", at: [1, 1, 1, 2], n: "Người mua", sub: "khóa k9" }, api: { k: "api", at: [2, 1, 1, 2], n: "API" }, psp: { k: "money", at: [3, 1], n: "Cổng thanh toán" },
+      ss: { w: "table", at: [4, 1, 2, 1], title: "Phiên ở cổng thanh toán", cols: ["merchant_ref", "Phiên", "Kết quả"], rows: [["", "", ""]] },
+      co: { w: "table", at: [4, 2, 2, 1], title: "Đơn của ta", cols: ["Đơn", "Khóa", "Trạng thái"], rows: [["", "", ""]] },
+    } },
+    hook: { cols: 5, items: {
+      psp: { k: "money", at: [1, 2], n: "Cổng thanh toán" }, api: { k: "api", at: [2, 2], n: "API" },
+      co: { w: "table", at: [3, 1, 2, 1], title: "Đơn", cols: ["Đơn", "Trạng thái"], rows: [["d1", "pending"]] },
+      ib: { w: "table", at: [3, 2, 2, 1], title: "Inbox: sự kiện đã nhận", cols: ["Mã sự kiện", "Hiệu lực"], rows: [["", ""], ["", ""]] },
+      ob: { w: "table", at: [3, 3, 2, 1], title: "Outbox: việc phải làm", cols: ["Việc", "Tình trạng"], rows: [["", ""]] },
+      lg: { k: "db", at: [5, 2], n: "Sổ cái kép", v: "chưa ghi gì" }, wk: { k: "worker", at: [5, 3], n: "Vòng lặp nền" },
+    } },
+    book: { cols: 2, items: {
+      lt: { w: "table", at: [1, 1], title: "Bút toán pay:d1", cols: ["Tài khoản", "Nợ", "Có"], rows: [["Cổng thanh toán còn giữ", "778.150", ""], ["Phí cổng 1,5%", "11.850", ""], ["Người bán Gốm Bến Nước", "", "399.000"], ["Người bán Trà Đồi Mây", "", "351.500"], ["Hoa hồng sàn 5%", "", "39.500"], ["Tổng", "790.000", "790.000"]] },
+      wl: { w: "table", at: [2, 1], title: "Số dư các tài khoản", cols: ["Tài khoản", "Số dư"], rows: [["Cổng thanh toán còn giữ", "0"], ["Phí cổng", "0"], ["Ví Gốm Bến Nước", "0"], ["Ví Trà Đồi Mây", "0"], ["Hoa hồng sàn", "0"]] },
+    } },
+    keys: { cols: 1, items: { t: { w: "table", at: [1, 1], title: "Mỗi chỗ có thể trùng có một khóa riêng", cols: ["Việc bị làm hai lần", "Khóa chặn", "Lần thứ hai thì sao"], rows: [["Người mua bấm hai lần", "Idempotency-Key của đơn", "nhận lại đơn cũ; khác giỏ thì 409"], ["API gọi lại cổng", "merchant_ref = mã đơn", "cổng trả lại phiên cũ"], ["Webhook gửi lại", "mã sự kiện trong inbox", "trả 200, không làm gì"], ["Một dòng outbox xử lý lại", "ref của bút toán, như pay:d1", "bỏ qua, không ghi lần hai"], ["Hoàn tiền gửi lại", "khóa riêng của lần hoàn", "nhận lại lần hoàn cũ"]] } } },
+    recon: { cols: 5, items: {
+      f: { w: "table", at: [1, 1, 2, 1], title: "File của cổng thanh toán", cols: ["Dòng", "Số tiền", "Phí"], rows: [["thu d1", "790.000", "11.850"], ["hoàn h1", "-395.000", "0"]] },
+      o: { w: "table", at: [1, 2, 2, 1], title: "Sổ của ta", cols: ["Dòng", "Số tiền", "Phí"], rows: [["thu d1", "790.000", "11.850"], ["hoàn h1", "-395.000", "0"]] },
+      rec: { k: "search", at: [3, 1, 1, 2], n: "Đối soát", sub: "mỗi ngày một lần" },
+      is: { w: "table", at: [4, 1, 2, 1], title: "Kết quả", cols: ["Dòng", "Kết luận"], rows: [["thu d1", ""], ["hoàn h1", ""]] },
+      bank: { k: "money", at: [4, 2, 2, 1], n: "Ngân hàng của sàn", v: "chưa ghi nhận" },
+    } },
+    guard: { cols: 3, items: {
+      x: { k: "client", at: [1, 1], n: "Ai đó mở SQL" }, led: { k: "db", at: [2, 1], n: "Sổ cái kép", sub: "có trigger canh", v: "Nợ = Có" },
+      say: { w: "note", at: [3, 1], t: "Ghi nhầm thì ghi thêm **bút toán đảo**, không xóa dòng cũ.", c: "ok", hide: true },
+    } },
+    end: { cols: 2, items: {
+      l: { w: "bars", at: [1, 1], title: "300 lần trả khi cổng trục trặc nặng", rows: [["Webhook bị mất", 100, "64", "bad"], ["Tìm lại nhờ tự hỏi", 100, "64", "ok"], ["Webhook gửi hai lần", 72, "46", "warn"], ["Đơn bị ghi sổ hai lần", 0, "0", "ok"]] },
+      n: { w: "note", at: [2, 1], t: "**Lưu trước, gọi sau.** Mọi việc có mã riêng. Tiền vào sổ kép. Cuối ngày vẫn phải đối soát.", c: "ok" },
+    } },
+  },
+  steps: [
+    { p: 0, b: "bare", h: "Trả một lần, tiền chia cho nhiều người", t: "Giỏ hàng có đồ của hai người bán. Sàn giữ 5% hoa hồng của mỗi người. Từng đồng phải có chủ, cộng lại đúng bằng số khách trả.", flows: [
+      { f: "b", to: "api", m: "trả 790.000 ₫" }, { f: "api", to: "psp", m: "nhờ thu hộ", note: "Sàn không chạm vào thẻ của khách." }, { f: "psp", to: "api", m: "đã thu", c: "ok" },
+      { f: "api", to: "t", m: "chia tiền", c: "alt", note: "420.000 và 370.000, mỗi phần trừ 5%.", set: { t: { rows: [["Gốm Bến Nước", "399.000"], ["Trà Đồi Mây", "351.500"], ["Hoa hồng của sàn", "39.500"], ["Tổng", "790.000"]], hl: { 3: "ok" } } } }] },
+
+    { p: 1, b: "naive", h: "Ý đầu tiên: thu tiền xong rồi mới lưu đơn", t: "Nghe hợp lý: chưa có tiền thì chưa có đơn. Nhưng API có thể chết đúng lúc **đã thu mà chưa lưu**.", flows: [
+      { f: "b", to: "api", m: "trả 790.000 ₫" }, { f: "api", to: "psp", m: "thu tiền", set: { pt: { rows: [["người mua", "790.000"], ["", ""]] } } }, { f: "psp", to: "api", m: "đã thu", c: "ok", set: { api: { s: "down", v: "chết trước khi lưu" } } },
+      { f: "api", to: "od", m: "lưu đơn", x: true, c: "bad", note: "Khách mất tiền, sàn không có dấu vết gì.", set: { od: { rows: [["không có đơn nào", ""]], hl: { 0: "bad" } } } }] },
+    { p: 1, b: "naive", h: "Khách bấm lại, và bị thu lần hai", t: "Không có mã chung giữa hai lần gọi, nên cổng thanh toán coi đây là một khoản hoàn toàn mới.", set: { api: { s: "", v: "vừa sống lại" } }, flows: [
+      { f: "b", to: "api", m: "bấm trả lần nữa" }, { f: "api", to: "psp", m: "thu tiền", c: "bad", set: { pt: { rows: [["người mua", "790.000"], ["người mua", "790.000"]], hl: { 0: "bad", 1: "bad" } } } }, { f: "api", to: "od", m: "lưu đơn", set: { od: { rows: [["d1", "đã trả"]], hl: {} } } }] },
+    { p: 1, b: "naive", reset: true, h: "Tin trình duyệt quay về là đã trả tiền", t: "Trả xong, cổng đưa khách về trang kết quả. Nếu lấy việc đó làm bằng chứng thì chỉ cần **gõ thẳng địa chỉ** là có hàng.", set: { b: { n: "Kẻ gian" }, od: { rows: [["d2", "chờ trả"]] } }, flows: [
+      { f: "b", to: "api", m: "mở /ket-qua/d2", c: "bad", note: "Chưa hề ghé qua cổng thanh toán." }, { f: "api", to: "od", m: "đã trả", c: "bad", set: { od: { rows: [["d2", "đã trả"]], hl: { 0: "bad" } } } }], keep: ["pt"] },
+    { p: 1, b: "bal", h: "Cộng thẳng vào cột số dư mỗi khi có webhook", t: "Webhook là lời báo cổng gửi về máy chủ ta. Nó có thể tới **hai lần**, và lần nào cột số dư cũng tăng.", flows: [
+      { f: "psp", to: "api", m: "đã trả d1" }, { f: "api", to: "t", m: "+399.000", set: { t: { rows: [["Gốm Bến Nước", "399.000"]] } } },
+      { f: "psp", to: "api", m: "đã trả d1 (gửi lại)", c: "bad" }, { f: "api", to: "t", m: "+399.000", c: "bad", set: { t: { rows: [["Gốm Bến Nước", "798.000"]], hl: { 0: "bad" } }, say: { hide: false } } }] },
+
+    { p: 2, b: "main", h: "Lưu đơn trước, rồi mới gọi ra ngoài", t: "Trình duyệt gửi kèm một khóa. Đơn có mặt trong sổ với trạng thái `created`, nên API chết lúc nào cũng còn dấu vết để làm tiếp.", flows: [
+      { f: "b", to: "api", m: "tạo đơn, khóa k9", note: "Chỉ gửi mã hàng và số lượng. Giá do máy chủ tính." }, { f: "api", to: "co", m: "INSERT d1", c: "ok", note: "Cùng khóa k9 gửi lại thì nhận lại đơn d1.", set: { co: { rows: [["d1", "k9", "created"]], hl: { 0: "ok" } } } }] },
+    { p: 2, b: "main", h: "Đưa mã đơn cho cổng thanh toán làm mã chống trùng", t: "`merchant_ref` là mã đơn. Gọi lại bao nhiêu lần, cổng thấy mã cũ thì trả về **đúng phiên cũ**.", flows: [
+      { f: "api", to: "psp", m: "tạo phiên cho d1" }, { f: "psp", to: "ss", m: "phiên mới", c: "alt", set: { ss: { rows: [["d1", "ss_1", "chờ trả"]] } } }, { f: "psp", to: "api", m: "ss_1 và địa chỉ trả", c: "ok" },
+      { f: "api", to: "co", m: "pending", set: { co: { rows: [["d1", "k9", "pending"]], hl: {} } } }, { f: "api", to: "b", m: "địa chỉ trang trả tiền" }] },
+    { p: 2, b: "main", h: "Khách trả xong và quay về, nhưng đơn vẫn đang chờ", t: "Trang kết quả chỉ để **xem**. Sự thật chỉ tới từ máy chủ của cổng, không tới từ trình duyệt.", flows: [
+      { f: "b", to: "psp", m: "trả tiền", set: { ss: { rows: [["d1", "ss_1", "thành công"]], hl: { 0: "ok" } } } }, { f: "psp", to: "b", m: "về /ket-qua/d1" }, { f: "b", to: "api", m: "đơn d1 sao rồi?" }, { f: "api", to: "b", m: "đang chờ xác nhận", c: "warn" }], keep: ["co"] },
+    { p: 2, b: "hook", h: "Webhook tới: kiểm chữ ký rồi ghi ba thứ một lượt", t: "Inbox, trạng thái đơn và outbox nằm trong **một giao dịch**: hoặc có cả ba, hoặc không có gì.", flows: [
+      { f: "psp", to: "api", m: "ev_42: đã trả" }, { f: "api", to: "api", m: "kiểm HMAC", note: "Sai chữ ký hoặc cũ hơn 5 phút thì trả 400." },
+      { f: "api", to: "ib", m: "ev_42", c: "ok", set: { ib: { rows: [["ev_42", "sang succeeded"], ["", ""]] } } }, { f: "api", to: "co", m: "succeeded", c: "ok", w: true, set: { co: { rows: [["d1", "succeeded"]], hl: { 0: "ok" } } } }, { f: "api", to: "ob", m: "cần ghi sổ d1", c: "ok", w: true, set: { ob: { rows: [["ghi sổ d1", "chờ làm"]], hl: { 0: "warn" } } } },
+      { f: "api", to: "psp", m: "200", note: "Trả lời nhanh, chưa cần ghi sổ xong." }] },
+    { p: 2, b: "hook", h: "Vòng lặp nền ghi sổ, làm lại cũng không sao", t: "Hai bản API đều có vòng lặp nền. `SKIP LOCKED` khiến mỗi bản lấy một việc khác nhau, không phải chờ nhau.", flows: [
+      { f: "wk", to: "ob", m: "lấy việc, khóa dòng", set: { ob: { rows: [["ghi sổ d1", "đang làm"]], hl: { 0: "go" } } } }, { f: "wk", to: "lg", m: "bút toán pay:d1", c: "ok", note: "`pay:d1` là duy nhất, nên không ghi được lần hai.", set: { lg: { v: "Nợ = Có = 790.000", s: "good" } } },
+      { f: "wk", to: "ob", m: "xong", c: "ok", note: "Bút toán, ví và dấu xong nằm cùng một giao dịch.", set: { ob: { rows: [["ghi sổ d1", "xong"]], hl: { 0: "ok" } } } }] },
+    { p: 2, b: "book", h: "Sổ kép: mỗi đồng vào đâu cũng phải từ đâu ra", t: "Bút toán ghi hai phía. **Tổng Nợ bằng tổng Có**, lệch một đồng thì cơ sở dữ liệu hủy cả giao dịch.", set: { lt: { hl: { 5: "ok" } } }, flows: [
+      { f: "lt", to: "wl", m: "cộng dồn các dòng", c: "alt", note: "Ví người bán là số dư tính sẵn, cập nhật cùng giao dịch.", set: { wl: { rows: [["Cổng thanh toán còn giữ", "778.150"], ["Phí cổng", "11.850"], ["Ví Gốm Bến Nước", "399.000"], ["Ví Trà Đồi Mây", "351.500"], ["Hoa hồng sàn", "39.500"]] } } }] },
+    { p: 2, b: "book", h: "Hoàn một nửa là ghi thêm bút toán mới", t: "Hoàn 395.000 ₫: lấy lại từ người bán và hoa hồng **theo đúng tỷ lệ**. Phí cổng thì không được trả lại. Dòng cũ vẫn còn nguyên.", set: { lt: { title: "Bút toán refund:h1", rows: [["Người bán Gốm Bến Nước", "199.500", ""], ["Người bán Trà Đồi Mây", "175.750", ""], ["Hoa hồng sàn", "19.750", ""], ["Cổng thanh toán còn giữ", "", "395.000"], ["Tổng", "395.000", "395.000"]], hl: { 4: "ok" } } }, flows: [
+      { f: "lt", to: "wl", m: "trừ theo tỷ lệ", c: "warn", set: { wl: { rows: [["Cổng thanh toán còn giữ", "383.150"], ["Phí cổng", "11.850"], ["Ví Gốm Bến Nước", "199.500"], ["Ví Trà Đồi Mây", "175.750"], ["Hoa hồng sàn", "19.750"]], hl: { 0: "warn", 2: "warn", 3: "warn", 4: "warn" } } } }] },
+    { p: 2, b: "keys", h: "Chống trùng ở mọi tầng, không chỉ ở nút bấm", t: "Mỗi chặng đều có thể gửi lại, nên mỗi chặng cần một khóa của chính nó. Nhờ vậy cứ không chắc thì **làm lại**.", set: { t: { hl: { 2: "go", 3: "go" } } } },
+    { p: 2, b: "recon", h: "Cuối ngày so từng dòng với file của cổng", t: "Hai bên khớp hết thì mới ghi nhận tiền về ngân hàng: 778.150 trừ 395.000 còn 383.150 ₫. Tài khoản tiền cổng còn giữ về đúng 0.", flows: [
+      { f: "f", to: "rec", m: "từng dòng" }, { f: "o", to: "rec", m: "từng dòng", w: true }, { f: "rec", to: "is", m: "khớp hết", c: "ok", set: { is: { rows: [["thu d1", "khớp"], ["hoàn h1", "khớp"]], hl: { 0: "ok", 1: "ok" } } } },
+      { f: "rec", to: "bank", m: "ghi nhận 383.150", c: "ok", note: "Mỗi ngày chỉ ghi nhận một lần.", set: { bank: { v: "+383.150 ₫", s: "good" } } }] },
+
+    { p: 3, b: "main", reset: true, h: "Cổng báo quá tải lúc tạo phiên", t: "Đơn đã nằm trong sổ ở trạng thái `created`. Vòng lặp nền thử lại với thời gian chờ tăng dần, đủ 6 lần đều lỗi thì đơn thất bại.", set: { co: { rows: [["d1", "k9", "created"]] }, psp: { s: "hot", v: "quá tải" } }, flows: [
+      { f: "api", to: "psp", m: "tạo phiên", x: true, c: "bad", note: "Trả về 503.", set: { co: { rows: [["d1", "k9", "created, đã thử 1 lần"]], hl: { 0: "warn" } } } }, { f: "api", to: "api", m: "chờ 2 giây rồi làm lại", set: { psp: { s: "", v: "" } } },
+      { f: "api", to: "psp", m: "tạo phiên cho d1", note: "Cùng `merchant_ref`, nên không sợ thành hai phiên." }, { f: "psp", to: "ss", m: "phiên mới", c: "alt", set: { ss: { rows: [["d1", "ss_1", "chờ trả"]] } } }, { f: "psp", to: "api", m: "ss_1", c: "ok" }, { f: "api", to: "co", m: "pending", c: "ok", set: { co: { rows: [["d1", "k9", "pending"]], hl: { 0: "ok" } } } }] },
+    { p: 3, b: "main", reset: true, h: "API chết khi đang tạo phiên", t: "API đã chết thì không kịp đặt giờ thử lại. Nên giờ đó được lưu **ngay cùng dòng đơn**, trước khi gọi ra ngoài.", flows: [
+      { f: "api", to: "co", m: "INSERT d1", c: "ok", note: "Kèm giờ thử lại: 15 giây sau.", set: { co: { rows: [["d1", "k9", "created, hẹn 15 giây"]] } } }, { f: "api", to: "psp", m: "tạo phiên", x: true, c: "bad", note: "API chết giữa lúc gọi.", set: { api: { s: "down", v: "đã chết" }, co: { hl: { 0: "warn" } } } },
+      { f: "co", to: "api", m: "d1 đã quá giờ", c: "warn", note: "Vòng lặp nền ở bản API khác, hoặc bản này sau khi bật lại.", set: { api: { s: "", v: "làm tiếp d1" } } }, { f: "api", to: "psp", m: "tạo phiên cho d1", note: "Cùng `merchant_ref`, nên không sợ thành hai phiên." }, { f: "psp", to: "api", m: "ss_1", c: "ok" }, { f: "api", to: "co", m: "pending", c: "ok", set: { co: { rows: [["d1", "k9", "pending"]], hl: { 0: "ok" } } } }] },
+    { p: 3, b: "hook", h: "Webhook không bao giờ tới", t: "Cổng thử gửi tối đa 7 lần rồi bỏ cuộc. Vòng lặp nền thấy đơn chờ quá **30 giây** thì tự đi hỏi, và đưa câu trả lời qua đúng đường của webhook.", flows: [
+      { f: "psp", to: "api", m: "ev_42", x: true, c: "bad" }, { f: "api", to: "psp", m: "phiên ss_1 sao rồi?", note: "Câu hỏi này do vòng lặp nền gửi." }, { f: "psp", to: "api", m: "thành công", c: "ok" },
+      { f: "api", to: "ib", m: "poll:ss_1:succeeded", c: "ok", set: { ib: { rows: [["poll:ss_1:...", "sang succeeded"], ["", ""]] } } }, { f: "api", to: "co", m: "succeeded", c: "ok", w: true, set: { co: { rows: [["d1", "succeeded"]], hl: { 0: "ok" } } } }, { f: "api", to: "ob", m: "cần ghi sổ d1", c: "ok", w: true, set: { ob: { rows: [["ghi sổ d1", "chờ làm"]] } } }] },
+    { p: 3, b: "hook", reset: true, h: "Webhook tới hai lần", t: "Lần hai đụng khóa chính của inbox nên không có gì xảy ra. Vẫn trả **200**: báo lỗi chỉ khiến cổng gửi thêm.", set: { co: { rows: [["d1", "succeeded"]], hl: { 0: "ok" } }, ib: { rows: [["ev_42", "sang succeeded"], ["", ""]] }, ob: { rows: [["ghi sổ d1", "xong"]] }, lg: { v: "đúng 1 bút toán", s: "good" } }, flows: [
+      { f: "psp", to: "api", m: "ev_42 (gửi lại)", c: "warn" }, { f: "api", to: "ib", m: "ev_42", x: true, c: "bad", note: "Mã đã có, không chèn thêm được." }, { f: "api", to: "psp", m: "200, đã nhận", c: "ok" }], keep: ["co", "ob", "lg"] },
+    { p: 3, b: "hook", h: "Tin cũ tới muộn không lật được kết quả", t: "Đơn đã trả tiền rồi mới nhận tin thất bại. Mũi tên từ `succeeded` sang `failed` không tồn tại, nên tin bị bỏ qua nhưng **vẫn được ghi lại**.", flows: [
+      { f: "psp", to: "api", m: "ev_41: thất bại", c: "warn" }, { f: "api", to: "co", m: "sang failed", x: true, c: "bad" }, { f: "api", to: "ib", m: "ev_41, bỏ qua", set: { ib: { rows: [["ev_42", "sang succeeded"], ["ev_41", "ignored"]], hl: { 1: "warn" } } } }, { f: "api", to: "psp", m: "200", c: "ok" }] },
+    { p: 3, b: "recon", reset: true, h: "Hai bên lệch 1.000 ₫ thì dừng lại, không tự sửa", t: "Sổ ta ghi 1.165.000, cổng ghi 1.166.000. Còn một dòng lệch thì **chưa** ghi nhận tiền về, và người vận hành phải đi tìm nguyên nhân.", set: { f: { rows: [["thu d7", "1.166.000", "17.475"]] }, o: { rows: [["thu d7", "1.165.000", "17.475"]] }, is: { rows: [["thu d7", ""]] } }, flows: [
+      { f: "f", to: "rec", m: "1.166.000", c: "warn" }, { f: "o", to: "rec", m: "1.165.000", c: "warn", w: true }, { f: "rec", to: "is", m: "lệch", c: "bad", set: { is: { rows: [["thu d7", "lệch số tiền"]], hl: { 0: "bad" } } } }, { f: "rec", to: "bank", m: "ghi nhận", x: true, c: "bad", set: { bank: { v: "chưa ghi nhận", s: "warn" } } }] },
+    { p: 3, b: "guard", h: "Có người thử sửa thẳng vào sổ", t: "Cơ sở dữ liệu tự canh: cấm sửa, cấm xóa, và không cho commit một bút toán lệch. Lỗi trong code cũng bị chặn như vậy.", flows: [
+      { f: "x", to: "led", m: "UPDATE", x: true, c: "bad", note: "Sổ cái chỉ được ghi thêm." }, { f: "x", to: "led", m: "chỉ ghi Nợ 5 ₫", x: true, c: "bad", note: "Bị hủy lúc commit vì Nợ 5, Có 0." }, { f: "x", to: "led", m: "bút toán đảo", c: "ok", set: { say: { hide: false }, led: { s: "good" } } }] },
+
+    { p: 4, b: "end", h: "Điều cần giữ lại", t: "Không ngăn được tin mất, tin trùng hay máy chết. Chỉ có thể làm cho **làm lại** luôn an toàn, và luôn có sổ để kiểm." },
+  ],
+  book: {
+    nums: [["790.000 = 790.000", "tổng Nợ bằng tổng Có của bút toán ví dụ"], ["5% và 1,5%", "hoa hồng của sàn và phí của cổng thanh toán"], ["30 giây", "đơn chờ quá mức này thì tự hỏi cổng"], ["7 lần", "cổng thử gửi một webhook, chờ 1, 2, 4... giây"], ["64 trên 64", "webhook bị mất đều được tìm lại trong lần đo mức nặng"]],
+    ask: ["Người mua trả một lần cho giỏ hàng của nhiều người bán.", "Mỗi đồng được ghi đúng một lần, dù mạng chập chờn hay máy khởi động lại.", "Biết chắc đơn đã trả hay chưa mà không tin trình duyệt.", "Hoàn tiền một phần hoặc toàn bộ, chia đúng tỷ lệ.", "Phát hiện chỗ sổ mình khác sổ của cổng thanh toán."],
+    naive: [
+      ["Thu tiền xong mới lưu đơn", "Chết ở giữa: khách mất tiền, sàn không có dấu vết", "Lưu đơn `created` trước khi gọi ra ngoài"],
+      ["Bấm lại thì gọi cổng thu lại", "Thu hai lần", "`Idempotency-Key` cho đơn, `merchant_ref` cho cổng"],
+      ["Trình duyệt về trang kết quả là đã trả", "Gõ thẳng địa chỉ là có hàng", "Chỉ tin webhook có chữ ký, hoặc tự hỏi cổng"],
+      ["Có webhook là cộng vào số dư", "Webhook tới hai lần, cộng hai lần, không truy được", "Inbox chặn trùng, tiền vào sổ kép"],
+      ["Chỉ ngồi chờ webhook", "Webhook mất thì đơn treo mãi", "Quá 30 giây thì tự hỏi"],
+    ],
+    flow: [
+      ["Trả tiền", ["Trình duyệt gửi giỏ hàng kèm `Idempotency-Key`", "API tính tiền, lưu đơn `created`", "Tạo phiên ở cổng với `merchant_ref` là mã đơn, đơn sang `pending`", "Người mua trả trên trang của cổng", "Webhook tới: kiểm HMAC, rồi ghi inbox, trạng thái và outbox trong một giao dịch", "Vòng lặp nền ghi bút toán kép và cập nhật ví"]],
+      ["Hoàn tiền", ["Khóa đơn, kiểm tổng đã hoàn chưa vượt số đã trả, lưu lần hoàn", "Gọi cổng với mã của lần hoàn; lỗi thì vòng lặp nền gọi lại", "Webhook báo xong, ghi bút toán theo tỷ lệ"]],
+      ["Đối soát", ["Tải file quyết toán trong ngày", "So từng dòng theo loại và `merchant_ref`", "Khớp hết thì ghi nhận tiền về ngân hàng; còn lệch thì liệt kê ra và dừng"]],
+    ],
+    why: [
+      ["Lưu trước khi gọi ra ngoài", "Chết lúc nào cũng làm tiếp được", "Có đơn dở dang, cần vòng lặp nền dọn"],
+      ["Outbox thay vì ghi sổ ngay trong webhook", "Trả lời cổng nhanh, ghi sổ thử lại được", "Sổ chậm hơn trạng thái đơn một chút"],
+      ["Sổ cái kép, chỉ ghi thêm", "Truy được từng đồng, lệch là biết ngay", "Nhiều dòng hơn; sửa sai phải ghi bút toán đảo"],
+      ["Ví người bán tính sẵn", "Đọc số dư nhanh", "Phải cập nhật cùng giao dịch và kiểm lại với sổ"],
+      ["Đối soát chỉ báo, không tự sửa", "Không che mất lỗi thật", "Cần người xử lý từng dòng lệch"],
+    ],
+    fail: [
+      ["API chết khi đang tạo phiên", "Đơn lưu sẵn giờ thử lại 15 giây; quá giờ thì vòng lặp nền gọi lại, cổng nhận ra mã cũ"],
+      ["Cổng trả 503", "Thử lại với thời gian chờ tăng dần, đủ 6 lần đều lỗi thì đơn thất bại"],
+      ["Webhook mất", "Quá 30 giây thì tự hỏi, câu trả lời đi cùng đường với webhook"],
+      ["Webhook trùng", "Đụng khóa chính của inbox, trả 200 và không làm gì"],
+      ["Webhook tới sai thứ tự", "Máy trạng thái bỏ qua bước không hợp lệ và ghi lại hiệu lực"],
+      ["Webhook giả", "Sai chữ ký HMAC hoặc quá 5 phút thì trả 400"],
+      ["Vòng lặp nền tắt", "Việc nằm lại trong outbox, bật lên thì làm tiếp"],
+    ],
+    fixed: ["API chết khi đang tạo phiên thì đơn nằm ở `created` mãi. Giờ thử lại chỉ được đặt khi lời gọi **trả về lỗi**, còn vòng lặp nền chỉ tìm đơn đã có giờ.", "Lưu `next_try_at` ngay khi tạo đơn. Vòng lặp nền dời giờ này trước khi gọi, nên chính nó chết cũng không sao. Lỗi 4xx từ cổng được tính là một lần thử thay vì làm vòng lặp vấp mãi. Đơn kẹt từ trước được cứu lúc khởi động.", "Đã chạy code cũ và mới trên PostgreSQL bản WASM: code cũ để đơn kẹt, code mới đưa đơn sang `pending`. Chưa chạy cả hệ thống bằng Docker.", "Việc cần làm lại phải được hẹn giờ **trước** khi làm, vì sau đó có thể không còn ai để hẹn."],
+    terms: [["PSP", "cổng thanh toán, bên thu tiền hộ"], ["Webhook", "cổng chủ động gọi về máy chủ ta để báo kết quả"], ["Inbox", "bảng các sự kiện đã nhận, để không xử lý hai lần"], ["Outbox", "bảng việc cần làm tiếp, ghi cùng giao dịch với thay đổi gây ra nó"], ["Bút toán kép", "ghi mỗi khoản tiền ở hai phía Nợ và Có bằng nhau"], ["Đối soát", "so sổ của ta với file của bên kia, từng dòng"], ["HMAC", "chữ ký tính từ nội dung và một bí mật chung"]],
+    remember: ["**Lưu trước, gọi ra ngoài sau.**", "Mỗi chặng có thể gửi lại, nên mỗi chặng cần khóa chống trùng riêng.", "Trình duyệt quay về không phải là bằng chứng đã trả tiền.", "Đổi trạng thái và ghi việc cần làm phải nằm trong một giao dịch.", "Không sửa sổ cái, chỉ ghi bút toán đảo.", "Webhook có thể mất, nên luôn có đường tự hỏi.", "Code đúng vẫn phải đối soát."],
+    qa: [
+      ["Vì sao lưu đơn trước khi gọi cổng thanh toán?", "Nếu API chết trong lúc gọi thì vẫn còn đơn `created` để vòng lặp nền gọi lại. Lưu sau thì có thể cổng đã có phiên mà ta không biết đơn nào."],
+      ["Webhook đã tới nhưng vòng lặp nền đang tắt, tiền có mất không?", "Không. Dòng outbox đã nằm trong cơ sở dữ liệu cùng với trạng thái đơn. Sổ được ghi khi vòng lặp nền ở bất kỳ bản API nào chạy lại."],
+      ["Bút toán đã có `ref` duy nhất, sao vẫn cần khóa ở inbox?", "`ref` chỉ bảo vệ sổ cái. Không có inbox thì webhook trùng vẫn chạy lại phần đổi trạng thái và tạo việc thừa, và ta mất dấu sự kiện nào đã nhận."],
+      ["Cổng ghi 1.166.000 còn ta ghi 1.165.000 thì làm gì?", "Không sửa sổ cho khớp. Tìm đơn theo `merchant_ref`, so số tiền lúc tạo phiên với giá trong đơn và nội dung webhook, rồi mới quyết định ghi bút toán điều chỉnh hay khiếu nại cổng."],
+      ["Thêm cổng thanh toán thứ hai thì phải đổi gì?", "Đơn cần ghi cổng nào phụ trách, mã sự kiện trong inbox phải kèm tên cổng, sổ cái cần tài khoản tiền giữ hộ và phí riêng cho từng cổng, và đối soát chạy theo từng file."],
+    ],
+  },
+};
+/* The player. SCENE (tools/book/scenes/*.js) is plain data: boards say where things stand, steps say what
+   changes and which messages travel. State is cumulative while consecutive steps stay on one board. */
+{
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+const md = (s) => esc(s).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
+const PARTS = [["Bài toán", "ink"], ["Cách nghĩ thông thường", "bad"], ["Thiết kế", "go"], ["Khi có sự cố", "warn"], ["Cần nhớ", "ok"]];
+const ICON = {
+  client: ["ink", "M4 5h16v11H4zM2 19h20"], phone: ["ink", "M7 2h10v20H7zM11 18.5h2"], user: ["ink", "M12 4a4 4 0 1 1 0 8 4 4 0 0 1 0-8zM4 21c0-5 4-6.500 8-6.500s8 1.500 8 6.500"],
+  lb: ["run", "M12 6v4M12 10L5 16M12 10l7 6M12 10v6M10 2h4v4h-4zM3 16h4v5H3zM10 16h4v5h-4zM17 16h4v5h-4z"], api: ["run", "M4 4h16v7H4zM4 13h16v7H4zM8 7.500h.01M8 16.500h.01M12 7.500h5M12 16.500h5"],
+  worker: ["run", "M12 8a4 4 0 1 1 0 8 4 4 0 0 1 0-8zM12 2v4M12 18v4M2 12h4M18 12h4M5 5l3 3M16 16l3 3M19 5l-3 3M8 16l-3 3"], search: ["run", "M10 4a6 6 0 1 1 0 12 6 6 0 0 1 0-12zM15 15l6 6"],
+  lock: ["run", "M6 11h12v9H6zM8 11V8a4 4 0 0 1 8 0v3"], clock: ["run", "M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18zM12 7v5l3 3"], chart: ["run", "M4 20V10M10 20V4M16 20v-8M3 20h18"],
+  db: ["data", "M4 6c0-4 16-4 16 0v12c0 4-16 4-16 0zM4 6c0 4 16 4 16 0M4 12c0 4 16 4 16 0"], cache: ["data", "M13 2L5 14h6l-1 8 8-12h-6z"], store: ["data", "M4 6h16l-2 14H6zM4 6c0-3 16-3 16 0"], file: ["data", "M6 3h8l4 4v14H6zM14 3v4h4"],
+  queue: ["queue", "M3 7h18v10H3zM9 7v10M15 7v10"], bell: ["queue", "M6 17V11a6 6 0 0 1 12 0v6zM4 17h16M10 20h4"], mail: ["queue", "M3 6h18v12H3zM3 6l9 7 9-7"],
+  cdn: ["out", "M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18zM3 12h18M12 3c5 5 5 13 0 18M12 3c-5 5-5 13 0 18"], ext: ["out", "M7 18h10a4 4 0 0 0 1-8 6 6 0 0 0-11-1 4.500 4.500 0 0 0 0 9z"], pin: ["out", "M12 21s7-7 7-12a7 7 0 0 0-14 0c0 5 7 12 7 12zM12 7a2 2 0 1 1 0 4 2 2 0 0 1 0-4z"], money: ["out", "M3 6h18v12H3zM12 9a3 3 0 1 1 0 6 3 3 0 0 1 0-6zM6 9v.01M18 15v.01"],
+};
+const icon = (k) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICON[k][1]}"/></svg>`;
+const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+/* ---- widgets: state object -> HTML ---- */
+const tone = (c) => c ? `t-${c}` : "";
+const head = (s) => s.title ? `<h4>${md(s.title)}</h4>` : "";
+const pair = (x) => Array.isArray(x) ? x : [x, x === "" ? "off" : "go"];
+const W = {
+  node: (s) => `<div class="node k-${ICON[s.k][0]} ${s.s ? "s-" + s.s : ""}">${icon(s.k)}<b>${esc(s.n)}</b>${s.sub ? `<small>${esc(s.sub)}</small>` : ""}${s.v ? `<span class="v">${esc(s.v)}</span>` : ""}${s.load !== undefined ? `<div class="load"><i style="width:${Math.min(100, s.load)}%"></i></div>` : ""}</div>`,
+  table: (s) => `<div class="box">${head(s)}<table>${s.cols ? `<tr>${s.cols.map((c) => `<th>${esc(c)}</th>`).join("")}</tr>` : ""}${s.rows.map((r, i) => `<tr class="${tone((s.hl || {})[i])}">${r.map((c) => `<td>${esc(String(c).length < 6 ? String(c).replace(/ /g, "\u00a0") : c)}</td>`).join("")}</tr>`).join("").replace(/ class=""/g, "")}</table></div>`,
+  bars: (s) => `<div class="box">${head(s)}${s.rows.map(([l, v, t, c]) => `<div class="bar ${tone(c || "go")}"><span>${esc(l)}</span><em>${esc(t)}</em><i style="--w:${Math.max(1, Math.min(100, v))}%"></i></div>`).join("")}</div>`,
+  cells: (s) => `<div class="box">${head(s)}${s.rows.map((r) => `<div class="cells">${r.l ? `<span>${esc(r.l)}</span>` : ""}${r.c.map(pair).map(([t, c]) => `<b class="${tone(c)}">${esc(t)}</b>`).join("")}</div>`).join("")}</div>`,
+  code: (s) => `<div class="box">${head(s)}<pre>${esc(s.t)}</pre></div>`,
+  note: (s) => `<div class="note ${tone(s.c || "go")}"><div>${md(s.t)}</div></div>`,
+  time: (s) => {
+    const at = (x) => (x - s.from) / (s.to - s.from) * 100, lanes = s.lanes || [""];
+    return `<div class="box">${head(s)}<div class="time">${lanes.map((l, i) => `<div class="lane ${l ? "named" : ""}">${l ? `<small>${esc(l)}</small>` : ""}${(s.spans || []).filter((x) => (x.lane || 0) === i).map((x) => `<div class="sp ${tone(x.c || "go")}" style="left:${at(x.a)}%;width:${at(x.b) - at(x.a)}%">${esc(x.t)}</div>`).join("")}${(s.marks || []).filter((x) => (x.lane || 0) === i).map((x) => `<div class="mk ${tone(x.c || "go")}" style="left:${at(x.at)}%">${esc(x.t)}</div>`).join("")}</div>`).join("")}<div class="ax">${(s.ticks || [s.from, s.to]).map((x) => `<span>${esc(x)}</span>`).join("")}</div></div></div>`;
+  },
+  ring: (s) => {
+    const p = (a, r) => [150 + r * Math.sin(a * Math.PI / 180), 125 - r * Math.cos(a * Math.PI / 180)];
+    const arc = ({ a, b, c }) => { const [x, y] = p(a, 88), [u, v] = p(b, 88); return `<path class="${tone(c || "go")}" d="M${x} ${y}A88 88 0 ${(b - a + 360) % 360 > 180 ? 1 : 0} 1 ${u} ${v}" fill="none" stroke="var(--c)" stroke-width="9" opacity=".45"/>`; };
+    return `<div class="box">${head(s)}<svg class="ring" viewBox="0 0 300 250"><circle cx="150" cy="125" r="88" fill="none" stroke="var(--line)" stroke-width="3"/>${(s.arcs || []).map(arc).join("")}${(s.nodes || []).map((n) => { const [x, y] = p(n.a, 88), [u, v] = p(n.a, 113); return `<g class="${tone(n.c || "go")}"><circle style="cx:${x}px;cy:${y}px" r="11" fill="var(--c)"/><text x="${u + 12 * Math.sin(n.a * Math.PI / 180)}" y="${v}" font-size="14">${esc(n.t)}</text></g>`; }).join("")}${(s.keys || []).map((k) => { const [x, y] = p(k.a, 88), [u, v] = p(k.a, 64); return `<g class="${tone(k.c || "ink")}"><rect x="${x - 5}" y="${y - 5}" width="10" height="10" fill="var(--c)" stroke="var(--bg)"/><text x="${u}" y="${v}" font-size="13">${esc(k.t)}</text></g>`; }).join("")}</svg></div>`;
+  },
+  map: (s) => {
+    const n = s.n || 0, g = [...Array(Math.max(0, n - 1))].map((_, i) => (i + 1) * 100 / n);
+    return `<div class="box">${head(s)}<svg class="map" viewBox="-1 -1 102 102">${(s.hl || []).map(([c, r, t]) => `<rect class="${tone(t || "go")}" x="${c * 100 / n}" y="${r * 100 / n}" width="${100 / n}" height="${100 / n}" fill="var(--c)" opacity=".22"/>`).join("")}<rect x="0" y="0" width="100" height="100" fill="none" stroke="var(--ink)" stroke-width=".7"/>${g.map((x) => `<path d="M${x} 0V100M0 ${x}H100" stroke="var(--line)" stroke-width=".4"/>`).join("")}${(s.rects || []).map(([x, y, w, h, c, t]) => `<g class="${tone(c || "off")}"><rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${c && c !== "off" ? "color-mix(in srgb, var(--c) 18%, transparent)" : "none"}" stroke="var(--c)" stroke-width=".6"/>${t ? `<text x="${x + w / 2}" y="${y + h / 2}" font-size="5">${esc(t)}</text>` : ""}</g>`).join("")}${(s.lines || []).map((l) => `<path class="${tone(l.c || "go")}" d="M${l.p.map((q) => q.join(" ")).join("L")}" fill="none" stroke="var(--c)" stroke-width="${l.w || 1.3}" stroke-linejoin="round" ${l.dash ? 'stroke-dasharray="3 2"' : ""}/>`).join("")}${(s.circles || []).map((c) => `<circle class="${tone(c.c || "go")}" style="cx:${c.x}px;cy:${c.y}px" r="${c.r}" fill="var(--c)" fill-opacity=".1" stroke="var(--c)" stroke-width=".7"/>`).join("")}${(s.pts || []).map((q) => `<g class="${tone(q.c || "ink")}"><circle style="cx:${q.x}px;cy:${q.y}px" r="${q.r || 2}" fill="var(--c)"/>${q.t ? `<text x="${Math.min(92, Math.max(8, q.x))}" y="${q.y < 8 ? q.y + 6 : q.y - 5}" font-size="5">${esc(q.t)}</text>` : ""}</g>`).join("")}</svg></div>`;
+  },
+  tree: (s) => {
+    const kids = (id) => s.nodes.filter((n) => (n.p ?? null) === id), pos = {}, wide = (n) => Math.max(26, String(n.t).length * 7.4 + 14);
+    let x = 0, deep = 0;
+    const walk = (n, d) => { deep = Math.max(deep, d); const k = kids(n.id); if (!k.length) { pos[n.id] = [x + wide(n) / 2, d]; x += wide(n) + 10; } else { const from = x; k.forEach((c) => walk(c, d + 1)); const mid = (pos[k[0].id][0] + pos[k[k.length - 1].id][0]) / 2; pos[n.id] = [Math.max(mid, from + wide(n) / 2), d]; x = Math.max(x, pos[n.id][0] + wide(n) / 2 + 10); } };
+    kids(null).forEach((n) => walk(n, 0));
+    const y = (d) => 16 + d * 48, w = Math.max(200, x);
+    return `<div class="box">${head(s)}<svg class="tree" viewBox="0 0 ${w} ${y(deep) + 16}" style="max-width:${w * 1.15}px">${s.nodes.filter((n) => n.p !== undefined && n.p !== null).map((n) => `<path class="${tone(n.c || "off")}" d="M${pos[n.p][0]} ${y(pos[n.p][1]) + 13}L${pos[n.id][0]} ${y(pos[n.id][1]) - 13}" stroke="var(--c)" stroke-width="${n.c && n.c !== "off" ? 2.5 : 1.3}"/>`).join("")}${s.nodes.map((n) => { const [a, d] = pos[n.id], v = wide(n); return `<g class="${tone(n.c || "off")}"><rect x="${a - v / 2}" y="${y(d) - 13}" width="${v}" height="26" rx="7" fill="${n.c && n.c !== "off" ? "color-mix(in srgb, var(--c) 20%, var(--bg))" : "var(--bg)"}" stroke="var(--c)" stroke-width="1.6"/><text x="${a}" y="${y(d)}" font-size="13">${esc(n.t)}</text></g>`; }).join("")}</svg></div>`;
+  },
+  line: (s) => {
+    const px = (i, n) => 4 + i * 192 / (n - 1), py = (v) => 92 - v / s.max * 84;
+    return `<div class="box">${head(s)}<svg viewBox="0 0 200 100"><path d="M4 6V92H198" fill="none" stroke="var(--ink)" stroke-width="1"/>${s.mark ? `<path class="t-bad" d="M4 ${py(s.mark.y)}H198" stroke="var(--c)" stroke-dasharray="4 3"/><text x="196" y="${py(s.mark.y) - 6}" font-size="7.5" style="text-anchor:end">${esc(s.mark.t)}</text>` : ""}${s.series.map((l) => `<path class="${tone(l.c || "go")}" d="M${l.pts.map((v, i) => `${px(i, l.pts.length)} ${py(v)}`).join("L")}" fill="none" stroke="var(--c)" stroke-width="2.2" stroke-linejoin="round"/>`).join("")}</svg><div class="cells">${s.series.filter((l) => l.t).map((l) => `<b class="${tone(l.c || "go")}">${esc(l.t)}</b>`).join("")}</div></div>`;
+  },
+};
+const draw = (s) => W[s.w || "node"](s);
+
+/* Replace only what differs, so that widths and positions can glide. */
+function morph(a, b) {
+  if (a.nodeType !== b.nodeType || a.nodeName !== b.nodeName) return a.replaceWith(b.cloneNode(true));
+  if (a.nodeType === 3) { if (a.data !== b.data) a.data = b.data; return; }
+  for (const { name } of [...a.attributes]) if (!b.hasAttribute(name)) a.removeAttribute(name);
+  for (const { name, value } of [...b.attributes]) if (a.getAttribute(name) !== value) a.setAttribute(name, value);
+  const x = [...a.childNodes], y = [...b.childNodes];
+  y.forEach((n, i) => x[i] ? morph(x[i], n) : a.append(n.cloneNode(true)));
+  x.slice(y.length).forEach((n) => n.remove());
+}
+
+/* ---- state of every step: before (when it opens) and after (all its messages delivered) ---- */
+const steps = SCENE.steps, frames = [];
+const patch = (state, set) => { const out = { ...state }; for (const [id, p] of Object.entries(set || {})) out[id] = { ...out[id], ...p }; return out; };
+steps.forEach((s, i) => {
+  const base = i && steps[i - 1].b === s.b && !s.reset ? frames[i - 1].after : SCENE.boards[s.b].items;
+  const before = patch(base, s.set);
+  let after = before;
+  for (const f of s.flows || []) after = patch(after, f.set);
+  frames.push({ before, after });
+});
+
+const standalone = document.body.classList.contains("solo");
+let at = 0, playing = false, frozen = false, board = null, els = {}, clock = 0, last = 0, live = null, handle = 0;
+const speed = () => Number($("speed").value);
+
+/* ---- layout: a grid as written on wide stages; on narrow ones each column becomes a row ---- */
+function place(name) {
+  const b = SCENE.boards[name], grid = $("grid"), narrow = $("stage").clientWidth < 620;
+  grid.innerHTML = "";
+  els = {};
+  grid.style.gridTemplateColumns = `repeat(${narrow ? 12 : b.cols}, minmax(0, 1fr))`;
+  grid.style.gap = narrow ? "38px 10px" : b.cols > 5 ? "34px 40px" : "";
+  const all = Object.entries(b.items);
+  for (const [id, s] of all) {
+    const e = document.createElement("div");
+    e.className = "it";
+    e.innerHTML = draw(s);
+    if (!narrow) { const [c, r, cs = 1, rs = 1] = s.at; e.style.gridArea = `${r} / ${c} / span ${rs} / span ${cs}`; }
+    els[id] = e;
+    grid.append(e);
+  }
+  if (!narrow) return;
+  let row = 1;
+  for (let c = 1; c <= b.cols; c++) {
+    const here = all.filter(([, s]) => s.at[0] === c).sort((x, y) => x[1].at[1] - y[1].at[1]);
+    const nodes = here.filter(([, s]) => !s.w);
+    // Neighbours that talk to each other need room for the line: two stand apart, three stand in a column.
+    const ids = nodes.map(([id]) => id), talk = steps.some((s) => s.b === name && (s.flows || []).some((f) => f.f !== f.to && ids.includes(f.f) && ids.includes(f.to)));
+    const per = talk && nodes.length > 2 ? 1 : 3;
+    for (let i = 0; i < nodes.length; i += per) {
+      const few = nodes.slice(i, i + per), span = few.length === 1 ? 6 : talk ? 5 : 12 / few.length;
+      few.forEach(([id], k) => { els[id].style.gridArea = `${row} / ${few.length === 1 ? 4 : talk ? 1 + k * 7 : 1 + k * span} / span 1 / span ${span}`; });
+      row++;
+    }
+    for (const [id] of here.filter(([, s]) => s.w)) els[id].style.gridArea = `${row++} / 1 / span 1 / span 12`;
+  }
+}
+function fill(state) {
+  for (const [id, e] of Object.entries(els)) {
+    const s = state[id], html = draw(s);
+    if (e.dataset.html !== html) { e.dataset.html = html; const t = document.createElement("template"); t.innerHTML = html; morph(e.firstElementChild, t.content.firstElementChild); }
+    e.classList.toggle("gone", !!s.hide);
+  }
+}
+/* Give everything the height of its tallest state, so that nothing jumps between steps. */
+function measure() {
+  const say = $("say"), flow = $("flow");
+  say.style.minHeight = flow.style.minHeight = $("stage").style.minHeight = "";
+  let hs = 0, hf = 0, hg = 0;
+  const need = {};
+  for (const [name] of Object.entries(SCENE.boards)) {
+    place(name);
+    const high = {};
+    steps.forEach((s, i) => {
+      if (s.b !== name) return;
+      for (const st of [frames[i].before, frames[i].after]) { fill(st); for (const id in els) high[id] = Math.max(high[id] || 0, els[id].firstElementChild.offsetHeight); }
+    });
+    need[name] = high;
+    for (const id in els) els[id].style.minHeight = high[id] + "px";
+    hg = Math.max(hg, $("grid").scrollHeight);
+  }
+  steps.forEach((s, i) => { words(i); hs = Math.max(hs, say.offsetHeight); hf = Math.max(hf, flow.offsetHeight); });
+  say.style.minHeight = hs + "px";
+  flow.style.minHeight = hf + "px";
+  if ($("stage").clientWidth >= 620) $("stage").style.minHeight = Math.min(430, hg + 52) + "px";
+  measure.need = need;
+  board = null;
+}
+
+/* ---- wires ---- */
+const box = (id) => { const g = $("stage").getBoundingClientRect(), r = els[id].firstElementChild.getBoundingClientRect(); return { x: r.left - g.left, y: r.top - g.top, w: r.width, h: r.height }; };
+const mid = (r) => [r.x + r.w / 2, r.y + r.h / 2];
+function clip(r, [tx, ty], gap, [ox, oy]) {
+  const [mx, my] = mid(r), cx = mx + ox, cy = my + oy, dx = tx - cx, dy = ty - cy;
+  const kx = dx ? ((dx > 0 ? r.x + r.w : r.x) - cx) / dx : Infinity, ky = dy ? ((dy > 0 ? r.y + r.h : r.y) - cy) / dy : Infinity;
+  const k = Math.min(kx, ky), len = Math.hypot(dx, dy) || 1;
+  return [cx + dx * k + dx / len * gap, cy + dy * k + dy / len * gap];
+}
+function route(from, to, off, state) {
+  const a = box(from), b = box(to), [ax, ay] = mid(a), [bx, by] = mid(b), len = Math.hypot(bx - ax, by - ay) || 1;
+  if (from === to) return { d: `M${a.x + 14} ${a.y - 2}Q${ax} ${a.y - 26} ${a.x + a.w - 14} ${a.y - 2}`, self: true };
+  const nx = -(by - ay) / len, ny = (bx - ax) / len, S = $("stage");
+  const others = Object.keys(els).filter((id) => id !== from && id !== to && !state[id].hide).map(box);
+  // Bend around the middle of the gap, not of the centres: a wide panel would otherwise swallow the bend.
+  const u = clip(a, [bx, by], 0, [0, 0]), v = clip(b, [ax, ay], 0, [0, 0]), hx = (u[0] + v[0]) / 2, hy = (u[1] + v[1]) / 2;
+  let best = null;
+  for (const bend of [0, 45, -45, 90, -90, 140, -140, 200, -200]) {
+    const c = [hx + nx * (off + bend * 2), hy + ny * (off + bend * 2)], sh = [nx * off, ny * off];
+    const p = clip(a, c, 3, sh), q = clip(b, c, 7, sh);
+    let cost = Math.abs(bend) / 60;
+    for (let i = 1; i < 20; i++) {
+      const t = i / 20, x = (1 - t) ** 2 * p[0] + 2 * t * (1 - t) * c[0] + t * t * q[0], y = (1 - t) ** 2 * p[1] + 2 * t * (1 - t) * c[1] + t * t * q[1];
+      if (others.some((r) => x > r.x - 5 && x < r.x + r.w + 5 && y > r.y - 5 && y < r.y + r.h + 5)) cost += 3;
+      if (x < 4 || y < 4 || x > S.clientWidth - 4 || y > S.clientHeight - 4) cost += 4;
+    }
+    if (!best || cost < best.cost) best = { cost, d: `M${p}Q${c} ${q}`, c, q };
+  }
+  const g = Math.atan2(best.q[1] - best.c[1], best.q[0] - best.c[0]), w = (s) => `${best.q[0] - Math.cos(g + s) * 11} ${best.q[1] - Math.sin(g + s) * 11}`;
+  best.head = `M${w(.5)}L${best.q}L${w(-.5)}`;
+  return best;
+}
+
+function words(i) {
+  const s = steps[i], name = (id) => (!frames[i].after[id].w && frames[i].after[id].n) || frames[i].after[id].title || SCENE.boards[s.b].items[id].label || id;
+  $("say").children[0].textContent = s.h;
+  $("say").children[1].innerHTML = md(s.t);
+  $("flow").innerHTML = (s.flows || []).map((f, k) => `<li data-n="${k + 1}" class="t-${f.c || "go"}"><b>${esc(name(f.f))}${f.f === f.to ? "" : ` → ${esc(name(f.to))}`}${f.m ? `: ${esc(f.m)}` : ""}</b>${md(f.note || "")}</li>`).join("") || `<li class="none">Bước này không có dữ liệu di chuyển.</li>`;
+}
+
+/* ---- one step ---- */
+const DUR = 1250, GAP = 260;
+function open(i) {
+  const s = steps[i], f = frames[i];
+  const fresh = board !== s.b;
+  if (fresh) { place(s.b); for (const id in els) els[id].style.minHeight = measure.need[s.b][id] + "px"; board = s.b; }
+  fill(f.before);
+  words(i);
+  const used = new Set((s.flows || []).flatMap((x) => [x.f, x.to, ...Object.keys(x.set || {})]).concat(Object.keys(s.set || {}), s.keep || []));
+  for (const id in els) els[id].classList.toggle("dim", !!(s.flows || []).length && !used.has(id));
+  const active = new Set((s.flows || []).flatMap((x) => [x.f, x.to]));
+  document.querySelectorAll(".comps dl > div").forEach((e, k) => e.classList.toggle("on", SCENE.comps[k].on.some((id) => active.has(id))));
+  live = { i, flows: [], end: 0 };
+  let t = 200, start = 0;
+  (s.flows || []).forEach((x, k) => { if (!(x.w && k)) start = t; live.flows.push({ ...x, start, stop: start + DUR + (x.n > 1 ? 350 : 0), state: 0 }); t = Math.max(t, live.flows[k].stop + GAP); });
+  live.end = t;
+  wire();
+  clock = calm ? live.end + 1 : 0;
+  $("stage").setAttribute("aria-label", `${s.h}. ${s.t} ` + (s.flows || []).map((x, k) => `${k + 1}. ${$("flow").children[k].textContent}`).join(" "));
+  tick(performance.now(), true);
+}
+function wire() {
+  const svg = document.querySelector(".wires"), over = $("over"), state = frames[live.i].after;
+  svg.innerHTML = over.innerHTML = "";
+  const groups = {};
+  live.flows.forEach((x) => { (groups[[x.f, x.to].sort().join("|")] ||= []).push(x); });
+  live.flows.forEach((x, k) => {
+    const g = groups[[x.f, x.to].sort().join("|")], j = g.indexOf(x), off = (j - (g.length - 1) / 2) * 25 * (x.f < x.to ? 1 : -1);
+    const r = route(x.f, x.to, off, state), e = document.createElementNS("http://www.w3.org/2000/svg", "g");
+    e.innerHTML = `<path d="${r.d}"/><path class="head" d="${r.head || ""}"/>`;
+    e.setAttribute("class", `t-${x.c || "go"}${x.x ? " cut" : ""}`);
+    svg.append(e);
+    x.g = e; x.path = e.firstChild; x.len = x.path.getTotalLength(); x.state = 0;
+    const m = x.path.getPointAtLength(x.len * (r.self ? .9 : g.length > 1 && !x.x ? .36 + .28 * (j / (g.length - 1)) : .5));
+    x.num = Object.assign(document.createElement("div"), { className: `num t-${x.c || "go"}`, textContent: k + 1 });
+    x.num.style.transform = `translate(${m.x - 11}px, ${m.y - 11}px)`;
+    x.num.style.visibility = "hidden";
+    over.append(x.num);
+    x.pk = [...Array(Math.min(9, x.n || 1))].map((_, q) => { const p = document.createElement("span"); p.className = `pk t-${x.c || "go"}${q || !x.m ? " dot" : ""}`; if (!q && x.m) p.textContent = x.m; p.style.visibility = "hidden"; over.append(p); return p; });
+  });
+}
+const ease = (t) => t < .5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2;
+function move() {
+  const s = $("stage"), W = s.clientWidth;
+  let changed = false;
+  live.flows.forEach((x, k) => {
+    const li = $("flow").children[k];
+    if (clock >= x.start && !x.state) { x.state = 1; x.g.classList.add("run"); }
+    const running = clock >= x.start && clock < x.stop;
+    li.className = `t-${x.c || "go"} ${running ? "on" : clock >= x.stop ? "done" : ""}`;
+    x.pk.forEach((p, q) => {
+      const t = (clock - x.start - q * 90) / DUR, stopAt = x.x ? .55 : 1;
+      const on = x.x ? t > 0 && clock < live.end - GAP + 400 && !(clock >= live.end) : t > 0 && t < 1;
+      p.style.visibility = on || (x.x && t > 0 && !q) ? "visible" : "hidden";
+      if (p.style.visibility === "hidden") return;
+      const e = Math.min(ease(Math.min(1, t)), stopAt), pt = x.path.getPointAtLength(x.len * e);
+      if (x.x && e >= stopAt && !q) { p.classList.add("x"); p.classList.remove("dot"); if (!p.dataset.x) { p.dataset.x = 1; p.textContent = `✕ ${x.m || ""}`; } }
+      const w = p.offsetWidth, h = p.offsetHeight;
+      p.style.transform = `translate(${Math.max(4, Math.min(W - w - 4, pt.x - w / 2))}px, ${pt.y - h / 2}px)`;
+    });
+    if (clock >= x.stop && x.state < 2) {
+      x.state = 2; changed = true;
+      if (!x.x) x.num.style.visibility = "visible";
+      if (!x.x && clock < x.stop + 200) { const e = els[x.to]; e.classList.remove("hit"); void e.offsetWidth; e.classList.add("hit"); }
+    }
+  });
+  if (changed) { let st = frames[live.i].before; live.flows.forEach((x) => { if (x.state === 2) st = patch(st, x.set); }); fill(st); }
+}
+function wait() {
+  const s = steps[at], n = (s.h + s.t).length * 42 + (s.flows || []).reduce((a, f) => a + (f.note || "").length * 18, 0);
+  return Math.max(live.end + 900, 1300 + n);
+}
+function tick(now, once) {
+  cancelAnimationFrame(handle);
+  const dt = Math.min(60, now - last);
+  last = now;
+  if (!frozen && !once) clock += dt * speed();
+  move();
+  if (playing && clock >= wait()) { if (at < steps.length - 1) return show(at + 1); playing = false; button(); }
+  if (!frozen && (playing || clock < live.end + 500)) handle = requestAnimationFrame((t) => tick(t));
+}
+const GO = { play: ["Phát", "M7 4v16l13-8z"], pause: ["Tạm dừng", "M6 4h4v16H6zM14 4h4v16h-4z"] };
+function button() { const [l, d] = GO[playing ? "pause" : "play"]; $("go").innerHTML = `<svg viewBox="0 0 24 24"><path d="${d}"/></svg>`; $("go").setAttribute("aria-label", l); $("say").setAttribute("aria-live", playing ? "off" : "polite"); }
+function show(i) {
+  at = Math.max(0, Math.min(steps.length - 1, i));
+  frozen = false;
+  open(at);
+  const s = steps[at];
+  [...$("parts").children].forEach((b, k) => { if (k === s.p) { b.setAttribute("aria-current", "step"); const n = $("parts"); if (b.offsetLeft < n.scrollLeft || b.offsetLeft + b.offsetWidth > n.scrollLeft + n.clientWidth) n.scrollLeft = b.offsetLeft - 20; } else b.removeAttribute("aria-current"); });
+  $("seek").value = at;
+  $("seek").setAttribute("aria-valuetext", `Bước ${at + 1}: ${s.h}`);
+  $("count").textContent = `${at + 1}/${steps.length}`;
+  button();
+  last = performance.now();
+  handle = requestAnimationFrame((t) => tick(t));
+}
+const step = (d) => { playing = false; show(at + d); };
+function toggle() {
+  if (playing) { playing = false; frozen = true; return button(); }
+  playing = true;
+  if (at === steps.length - 1 && clock >= live.end) return show(0);
+  frozen = false; button(); last = performance.now(); tick(last);
+}
+
+$("parts").innerHTML = PARTS.map(([p, c]) => `<button style="--pc:var(--${c})">${p}</button>`).join("");
+[...$("parts").children].forEach((b, k) => { b.onclick = () => { playing = false; show(steps.findIndex((s) => s.p === k)); }; });
+document.querySelector(".comps dl").innerHTML = SCENE.comps.map((c) => `<div class="k-${ICON[c.k][0]}">${icon(c.k)}<dt>${esc(c.n)}</dt><dd>${md(c.role)}</dd><dd>${md(c.miss)}</dd></div>`).join("");
+$("seek").max = steps.length - 1;
+$("go").onclick = toggle;
+$("first").onclick = () => { playing = false; show(0); };
+$("prev").onclick = () => step(-1);
+$("next").onclick = () => step(1);
+$("redo").onclick = () => step(0);
+$("seek").oninput = () => { playing = false; show(Number($("seek").value)); };
+document.addEventListener("keydown", (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey || e.target.matches("select, input") || !(standalone || e.target.closest("#player"))) return;
+  if (e.key === "ArrowRight") step(1);
+  else if (e.key === "ArrowLeft") step(-1);
+  else if (e.key === " " && !e.target.matches("button, a, summary")) { e.preventDefault(); toggle(); }
+});
+playing = standalone && !calm;
+measure();
+show(0);
+let wide = $("stage").clientWidth;
+const again = () => { measure(); const c = clock; show(at); if (c > live.end) clock = live.end + 1; };
+const sized = new ResizeObserver(() => { if ($("stage").clientWidth !== wide) { wide = $("stage").clientWidth; again(); } });
+sized.observe($("stage"));
+document.fonts?.ready.then(again);
+window.player = { show(i) { playing = false; show(i); }, finish() { clock = live.end + 1; tick(performance.now(), true); }, get steps() { return steps; } };
+}
+</script>
+</body>
+</html>
