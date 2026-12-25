@@ -33,7 +33,7 @@ flowchart LR
 
 | Thành phần | Công nghệ | Vì sao chọn |
 |---|---|---|
-| Giao diện | **Next.js 16** (App Router, React 19, TypeScript) | Anh đang học Next.js; trang Bảng tra là *server component* gọi API ngay trên server, trang Ước lượng là *client component* tính lại khi gõ. |
+| Giao diện | **Next.js 16** (App Router, React 19, TypeScript) | Hợp để học Next.js: trang Bảng tra là *server component* gọi API ngay trên server, trang Ước lượng là *client component* tính lại khi gõ. |
 | Proxy (BFF) | Route handler `app/api/[...path]/route.ts` | Trình duyệt chỉ nói chuyện với Next.js, không cần CORS. `API_URL` đọc lúc chạy nên một image dùng cho mọi môi trường. |
 | API | **Python + FastAPI + Pydantic** | Tính toán số học dễ đọc nhất trong Python; Pydantic kiểm tra dữ liệu vào; có thêm CLI dùng chung code. |
 | DB | **PostgreSQL 17** | Lưu kịch bản dưới dạng `JSONB`; đồng thời là "đối tượng đo" cho phép tra theo khoá chính và quét toàn bảng. |

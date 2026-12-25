@@ -80,3 +80,8 @@ node tools/book/build.js
 - Mỗi chương có: `README.md` (tiếng Việt, sơ đồ Mermaid), `diagrams.html`, `docker-compose.yml`, `scripts/smoke-test.sh`, và `k8s/` khi có giá trị.
 - Stack được chọn theo bài toán, nên các chương dùng ngôn ngữ khác nhau (TypeScript, Python, Go, Rust, .NET…).
 - Mật khẩu trong repo chỉ để chạy demo trên máy cá nhân.
+
+## Giấy phép
+
+- **Mã nguồn:** [MIT](LICENSE), được dùng, sửa và phân phối lại miễn là giữ ghi chú bản quyền.
+- **Nội dung sổ tay** (`book/` và `tools/book/scenes/`: lời văn, hoạt hình): © 2026 Chung Nguyen, giữ mọi quyền, không thuộc phạm vi MIT.

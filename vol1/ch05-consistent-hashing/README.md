@@ -51,7 +51,7 @@ flowchart LR
 
 | Thành phần | Công nghệ | Vì sao chọn |
 |---|---|---|
-| Router, cache node | **Go**, chỉ thư viện chuẩn (`net/http`, `hash/fnv`, `sort`…) | Băm nhất quán là bài toán thuật toán thuần, Go viết gọn và chạy nhanh; không cần thư viện ngoài nên build không phải tải gì. Ảnh Docker là `scratch`, chỉ chứa 2 file chạy. Anh đang học Go. |
+| Router, cache node | **Go**, chỉ thư viện chuẩn (`net/http`, `hash/fnv`, `sort`…) | Băm nhất quán là bài toán thuật toán thuần, Go viết gọn và chạy nhanh; không cần thư viện ngoài nên build không phải tải gì. Ảnh Docker là `scratch`, chỉ chứa 2 file chạy. Hợp để học Go. |
 | Dữ liệu | Map trong bộ nhớ mỗi node, có **số phiên bản** | Chương này nói về *chia* dữ liệu, không phải *lưu bền*; kho key-value đầy đủ là chương 6. |
 | Giao diện | **React + Vite + TypeScript**, SVG tự vẽ | Vòng băm cần vẽ theo dữ liệu thật; SVG đủ dùng, không cần thư viện biểu đồ. |
 | Proxy | **nginx** | Phục vụ file tĩnh và chuyển `/api` sang router, giống chương 1 và 4. |

@@ -35,7 +35,7 @@ flowchart LR
 
 | Thành phần | Công nghệ | Vì sao chọn |
 |---|---|---|
-| Gateway | **Rust** (axum 0.8, tokio, redis-rs) | Đứng trên đường đi của *mọi* request nên phải nhanh và tốn ít RAM (đo khi chạy thử: khoảng 6 MB mỗi bản). Anh đang học Rust; code ngắn, dễ đọc. |
+| Gateway | **Rust** (axum 0.8, tokio, redis-rs) | Đứng trên đường đi của *mọi* request nên phải nhanh và tốn ít RAM (đo khi chạy thử: khoảng 6 MB mỗi bản). Code ngắn, dễ đọc, hợp để học Rust. |
 | Thuật toán | **Lua script chạy trong Redis** | Mỗi lần kiểm tra là đọc–tính–ghi; chạy trong Redis thì cả cụm là **một bước nguyên tử**, nhiều gateway không giẫm chân nhau. |
 | Bộ đếm | **Redis 7** | Nhanh, có TTL để tự dọn khoá cũ; dữ liệu mất cũng không sao (mọi người chỉ được "làm mới" hạn mức). |
 | Upstream | Rust (cùng image, binary khác) | Chỉ trả lời ai phục vụ và đã phục vụ bao nhiêu request, để thấy limiter thực sự che chắn nó. |
